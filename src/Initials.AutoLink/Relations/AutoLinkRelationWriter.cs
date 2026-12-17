@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Initials.AutoLink.Models;
+using Initials.AutoLink.Registry;
 using Initials.AutoLink.Scanning;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
@@ -59,6 +60,14 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
     /// <inheritdoc />
     public AutoLinkRelationChanges Reconcile(AutoLinkScanReport report)
     {
+        if (report.Stamp == KeywordSnapshot.UnbuiltStamp)
+        {
+            _logger.LogWarning(
+                "The scan ran before any auto-link keywords had been built, so the relations were left as they are.");
+
+            return default;
+        }
+
         IRelationType? relationType = _relationService.GetRelationTypeByAlias(AutoLinkRelation.Alias);
 
         if (relationType is null)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Initials.AutoLink.Models;
+using Initials.AutoLink.Registry;
 using Initials.AutoLink.Relations;
 using Initials.AutoLink.Scanning;
 using Umbraco.Cms.Core;
@@ -97,6 +98,20 @@ public class RelationTests
             service, Page(Mentioning, "en-GB", Linked("Umbraco", Target)));
 
         service.DidNotReceive().Relate(Arg.Any<int>(), Arg.Any<int>(), Arg.Any<IRelationType>());
+        service.DidNotReceive().Delete(Arg.Any<IRelation>());
+        Assert.False(changes.Any);
+    }
+
+    [Fact]
+    public void A_scan_run_before_any_keywords_were_built_leaves_the_relations_alone()
+    {
+        IRelation existing = Relation(MentioningId, TargetId);
+        (IRelationService service, _) = Service(existing);
+        var writer = new AutoLinkRelationWriter(service, IdMap(), NullLogger<AutoLinkRelationWriter>.Instance);
+
+        AutoLinkRelationChanges changes = writer.Reconcile(
+            new AutoLinkScanReport(KeywordSnapshot.Empty.Stamp, 1, 0, [], []));
+
         service.DidNotReceive().Delete(Arg.Any<IRelation>());
         Assert.False(changes.Any);
     }

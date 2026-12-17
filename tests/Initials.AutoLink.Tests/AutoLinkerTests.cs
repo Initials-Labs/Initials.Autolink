@@ -201,7 +201,7 @@ public class AutoLinkerTests
         AutoLinker linker = TestLinker.Create(set);
 
         IReadOnlyList<AutoLinkPlacement> placements = linker.Preview(
-            "<p>Umbraco is here.</p>", TestLinker.PageKey, new AutoLinkRequestState());
+            "<p>Umbraco is here.</p>", set, TestLinker.PageKey, new AutoLinkRequestState());
 
         AutoLinkPlacement placement = Assert.Single(placements);
         Assert.Equal(AutoLinkSkipReason.SelfLink, placement.SkipReason);
@@ -215,7 +215,7 @@ public class AutoLinkerTests
             [TestLinker.Suppression("Umbraco", TestLinker.PageKey, culture: "en-GB")]);
 
         IReadOnlyList<AutoLinkPlacement> placements = TestLinker.Create(set).Preview(
-            "<p>Umbraco is here.</p>", TestLinker.PageKey, new AutoLinkRequestState());
+            "<p>Umbraco is here.</p>", set, TestLinker.PageKey, new AutoLinkRequestState());
 
         AutoLinkPlacement placement = Assert.Single(placements);
         Assert.True(placement.Suppressed);
@@ -238,10 +238,11 @@ public class AutoLinkerTests
     [Fact]
     public void An_audit_explains_a_mention_it_could_not_link()
     {
-        AutoLinker linker = TestLinker.Create(TestLinker.Set(TestLinker.Page("Umbraco")));
+        CultureKeywordSet set = TestLinker.Set(TestLinker.Page("Umbraco"));
+        AutoLinker linker = TestLinker.Create(set);
 
         IReadOnlyList<AutoLinkPlacement> placements = linker.Preview(
-            "<h2>Umbraco</h2>", TestLinker.PageKey, new AutoLinkRequestState());
+            "<h2>Umbraco</h2>", set, TestLinker.PageKey, new AutoLinkRequestState());
 
         AutoLinkPlacement placement = Assert.Single(placements);
         Assert.Equal(AutoLinkSkipReason.SkippedElement, placement.SkipReason);

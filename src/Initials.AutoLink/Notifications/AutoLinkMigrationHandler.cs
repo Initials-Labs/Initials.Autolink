@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Initials.AutoLink.Install;
 using Initials.AutoLink.Persistence.Migrations;
+using Initials.AutoLink.Registry;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Events;
 using Umbraco.Cms.Core.Migrations;
@@ -14,7 +15,7 @@ using Umbraco.Cms.Infrastructure.Migrations.Upgrade;
 namespace Initials.AutoLink.Notifications;
 
 /// <summary>
-/// Runs the package's migration plans at startup.
+/// Runs the package's migration plans at startup, then starts the first keyword build.
 /// </summary>
 internal sealed class AutoLinkMigrationHandler : INotificationAsyncHandler<UmbracoApplicationStartedNotification>
 {
@@ -23,6 +24,8 @@ internal sealed class AutoLinkMigrationHandler : INotificationAsyncHandler<Umbra
     private readonly IKeyValueService _keyValueService;
     private readonly IRuntimeState _runtimeState;
     private readonly IOptionsMonitor<AutoLinkOptions> _options;
+    private readonly IKeywordRegistry _registry;
+    private readonly IKeywordSnapshotSource _keywords;
     private readonly ILogger<AutoLinkMigrationHandler> _logger;
 
     public AutoLinkMigrationHandler(
@@ -31,6 +34,8 @@ internal sealed class AutoLinkMigrationHandler : INotificationAsyncHandler<Umbra
         IKeyValueService keyValueService,
         IRuntimeState runtimeState,
         IOptionsMonitor<AutoLinkOptions> options,
+        IKeywordRegistry registry,
+        IKeywordSnapshotSource keywords,
         ILogger<AutoLinkMigrationHandler> logger)
     {
         _scopeProvider = scopeProvider;
@@ -38,6 +43,8 @@ internal sealed class AutoLinkMigrationHandler : INotificationAsyncHandler<Umbra
         _keyValueService = keyValueService;
         _runtimeState = runtimeState;
         _options = options;
+        _registry = registry;
+        _keywords = keywords;
         _logger = logger;
     }
 
@@ -58,6 +65,9 @@ internal sealed class AutoLinkMigrationHandler : INotificationAsyncHandler<Umbra
                 new AutoLinkSchemaMigrationPlan(),
                 "Add the keyword properties by hand, or set Initials:AutoLink:InstallSchema to false.");
         }
+
+        _registry.Invalidate();
+        _ = _keywords.Latest;
     }
 
     private async Task ExecuteAsync(MigrationPlan plan, string consequence)

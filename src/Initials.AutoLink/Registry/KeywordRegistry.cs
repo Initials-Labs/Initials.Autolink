@@ -16,7 +16,7 @@ using Umbraco.Extensions;
 namespace Initials.AutoLink.Registry;
 
 /// <inheritdoc />
-internal sealed class KeywordRegistry : IKeywordRegistry
+internal sealed class KeywordRegistry : IKeywordRegistry, IKeywordSnapshotSource
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IOptionsMonitor<AutoLinkOptions> _options;
@@ -28,7 +28,8 @@ internal sealed class KeywordRegistry : IKeywordRegistry
     private readonly Lock _lock = new();
     private volatile KeywordSnapshot? _snapshot;
     private volatile bool _dirty = true;
-    private DateTimeOffset _retryAfter = DateTimeOffset.MinValue;
+    private long _retryAfterTicks;
+    private int _backgroundRebuildQueued;
 
     public KeywordRegistry(
         IServiceScopeFactory scopeFactory,
@@ -53,54 +54,119 @@ internal sealed class KeywordRegistry : IKeywordRegistry
                 return current;
             }
 
-            if (!_lock.TryEnter())
+            lock (_lock)
             {
-                return _snapshot ?? KeywordSnapshot.Empty;
-            }
-
-            try
-            {
-                if (!_dirty && _snapshot is not null)
-                {
-                    return _snapshot;
-                }
-
-                if (_time.GetUtcNow() < _retryAfter)
-                {
-                    return _snapshot ?? KeywordSnapshot.Empty;
-                }
-
-                _dirty = false;
-                KeywordSnapshot? rebuilt = Build();
-
-                if (rebuilt is null)
-                {
-                    _dirty = true;
-                    _retryAfter = _time.GetUtcNow() + RetryDelay;
-                    return _snapshot ?? KeywordSnapshot.Empty;
-                }
-
-                if (!string.Equals(_snapshot?.Stamp, rebuilt.Stamp, StringComparison.Ordinal))
-                {
-                    _logger.LogInformation(
-                        "Auto-link keyword registry rebuilt: {Cultures} culture set(s), {Count} keyword(s), stamp {Stamp}.",
-                        rebuilt.Cultures.Count,
-                        rebuilt.Cultures.Values.Sum(c => c.Targets.Count),
-                        rebuilt.Stamp);
-                }
-
-                _snapshot = rebuilt;
-                return rebuilt;
-            }
-            finally
-            {
-                _lock.Exit();
+                return RebuildIfStale();
             }
         }
     }
 
     /// <inheritdoc />
+    public KeywordSnapshot Latest
+    {
+        get
+        {
+            KeywordSnapshot? current = _snapshot;
+            if (_dirty)
+            {
+                StartBackgroundRebuild();
+            }
+
+            return current ?? KeywordSnapshot.Empty;
+        }
+    }
+
+    /// <inheritdoc />
     public void Invalidate() => _dirty = true;
+
+    /// <summary>
+    /// Rebuilds when the registry is stale and the retry delay after a failure has passed. Call under the lock.
+    /// </summary>
+    private KeywordSnapshot RebuildIfStale()
+    {
+        if (!_dirty && _snapshot is { } built)
+        {
+            return built;
+        }
+
+        if (InRetryDelay())
+        {
+            return _snapshot ?? KeywordSnapshot.Empty;
+        }
+
+        _dirty = false;
+        KeywordSnapshot? rebuilt = Build();
+
+        if (rebuilt is null)
+        {
+            _dirty = true;
+            Volatile.Write(ref _retryAfterTicks, (_time.GetUtcNow() + RetryDelay).UtcTicks);
+            return _snapshot ?? KeywordSnapshot.Empty;
+        }
+
+        if (!string.Equals(_snapshot?.Stamp, rebuilt.Stamp, StringComparison.Ordinal))
+        {
+            _logger.LogInformation(
+                "Auto-link keyword registry rebuilt: {Cultures} culture set(s), {Count} keyword(s), stamp {Stamp}.",
+                rebuilt.Cultures.Count,
+                rebuilt.Cultures.Values.Sum(c => c.Targets.Count),
+                rebuilt.Stamp);
+        }
+
+        _snapshot = rebuilt;
+        return rebuilt;
+    }
+
+    private bool InRetryDelay() => _time.GetUtcNow().UtcTicks < Volatile.Read(ref _retryAfterTicks);
+
+    /// <summary>
+    /// Queues one rebuild on its own thread, unless one is already queued or a failed build is still waiting out
+    /// its retry delay.
+    /// </summary>
+    private void StartBackgroundRebuild()
+    {
+        if (InRetryDelay() || Interlocked.CompareExchange(ref _backgroundRebuildQueued, 1, 0) != 0)
+        {
+            return;
+        }
+
+        if (ExecutionContext.IsFlowSuppressed())
+        {
+            QueueBackgroundRebuild();
+            return;
+        }
+
+        using (ExecutionContext.SuppressFlow())
+        {
+            QueueBackgroundRebuild();
+        }
+    }
+
+    private void QueueBackgroundRebuild() =>
+        Task.Factory.StartNew(
+            RebuildInBackground,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+    private void RebuildInBackground()
+    {
+        try
+        {
+            lock (_lock)
+            {
+                RebuildIfStale();
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The background rebuild of the auto-link keyword registry failed.");
+        }
+        finally
+        {
+            Volatile.Write(ref _backgroundRebuildQueued, 0);
+        }
+    }
 
     /// <summary>
     /// Builds every culture's keyword set from the stored keyword rows, or null when that fails.
@@ -134,10 +200,11 @@ internal sealed class KeywordRegistry : IKeywordRegistry
             using UmbracoContextReference contextReference = umbracoContextFactory.EnsureUmbracoContext();
 
             IReadOnlyDictionary<Guid, IContent> pages = FetchPages(contentService, allMappings);
+            var urls = new Dictionary<(Guid TargetKey, string Culture), string?>();
 
             foreach (string culture in cultures.Prepend(KeywordSnapshot.InvariantCulture))
             {
-                sets[culture] = BuildSet(culture, options, urlProvider, pages, allMappings, allSuppressions);
+                sets[culture] = BuildSet(culture, options, urlProvider, urls, pages, allMappings, allSuppressions);
             }
         }
         catch (Exception ex)
@@ -181,6 +248,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry
         string culture,
         AutoLinkOptions options,
         IPublishedUrlProvider urlProvider,
+        Dictionary<(Guid TargetKey, string Culture), string?> urls,
         IReadOnlyDictionary<Guid, IContent> pages,
         IReadOnlyList<KeywordMapping> allMappings,
         IReadOnlyList<KeywordSuppression> allSuppressions)
@@ -193,7 +261,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry
 
         foreach ((string keyword, KeywordMapping mapping) in mappings)
         {
-            KeywordTarget? resolved = Resolve(keyword, mapping, options, urlProvider, pages, culture);
+            KeywordTarget? resolved = Resolve(keyword, mapping, options, urlProvider, urls, pages, culture);
 
             if (resolved is not null)
             {
@@ -227,6 +295,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry
         KeywordMapping mapping,
         AutoLinkOptions options,
         IPublishedUrlProvider urlProvider,
+        Dictionary<(Guid TargetKey, string Culture), string?> urls,
         IReadOnlyDictionary<Guid, IContent> pages,
         string culture)
     {
@@ -254,7 +323,12 @@ internal sealed class KeywordRegistry : IKeywordRegistry
         }
 
         string? culturePart = culture.Length == 0 ? null : culture;
-        string? url = urlProvider.GetUrl(mapping.TargetKey, UrlMode.Relative, culturePart);
+
+        if (!urls.TryGetValue((mapping.TargetKey, culture), out string? url))
+        {
+            url = urlProvider.GetUrl(mapping.TargetKey, UrlMode.Relative, culturePart);
+            urls[(mapping.TargetKey, culture)] = url;
+        }
 
         if (!IsRoutable(url))
         {

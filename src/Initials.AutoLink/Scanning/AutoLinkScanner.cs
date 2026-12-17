@@ -135,10 +135,11 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
                 var placements = new List<AutoLinkPlacement>();
 
                 var state = new AutoLinkRequestState();
+                CultureKeywordSet keywords = snapshot.For(culture);
 
                 foreach (string markup in CollectMarkup(page, culture))
                 {
-                    placements.AddRange(_linker.Preview(markup, page.Key, state, culture));
+                    placements.AddRange(_linker.Preview(markup, keywords, page.Key, state));
                 }
 
                 if (placements.Count > 0)

@@ -9,9 +9,12 @@ public sealed class KeywordSnapshot
     /// <summary>Key used for the invariant set, and the fallback when a request has no culture.</summary>
     public const string InvariantCulture = "";
 
+    /// <summary>Stamp of <see cref="Empty"/>, which no build produces.</summary>
+    internal const string UnbuiltStamp = "empty";
+
     public static readonly KeywordSnapshot Empty = new(
         new Dictionary<string, CultureKeywordSet>(StringComparer.OrdinalIgnoreCase),
-        "empty");
+        UnbuiltStamp);
 
     public KeywordSnapshot(IReadOnlyDictionary<string, CultureKeywordSet> cultures, string stamp)
     {

@@ -39,7 +39,9 @@ public sealed class AutoLinkComposer : IComposer
         builder.Services.AddSingleton<IAutoLinkRelationWriter, AutoLinkRelationWriter>();
         builder.Services.AddSingleton<IAutoLinkUninstaller, AutoLinkUninstaller>();
         builder.Services.TryAddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton<IKeywordRegistry, KeywordRegistry>();
+        builder.Services.AddSingleton<KeywordRegistry>();
+        builder.Services.AddSingleton<IKeywordRegistry>(provider => provider.GetRequiredService<KeywordRegistry>());
+        builder.Services.AddSingleton<IKeywordSnapshotSource>(provider => provider.GetRequiredService<KeywordRegistry>());
         builder.Services.AddSingleton<IAutoLinker, AutoLinker>();
 
         builder.Services.AddTransient<IDetailedTelemetryProvider, AutoLinkTelemetryProvider>();

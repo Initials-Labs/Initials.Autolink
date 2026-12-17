@@ -17,7 +17,7 @@ namespace Initials.AutoLink.Linking;
 /// <inheritdoc />
 internal sealed class AutoLinker : IAutoLinker
 {
-    private readonly IKeywordRegistry _registry;
+    private readonly IKeywordSnapshotSource _keywords;
     private readonly IUmbracoContextAccessor _umbracoContextAccessor;
     private readonly IVariationContextAccessor _variationContextAccessor;
     private readonly IRequestCache _requestCache;
@@ -28,14 +28,14 @@ internal sealed class AutoLinker : IAutoLinker
     private static readonly AsyncLocal<bool> ScanInProgress = new();
 
     public AutoLinker(
-        IKeywordRegistry registry,
+        IKeywordSnapshotSource keywords,
         IUmbracoContextAccessor umbracoContextAccessor,
         IVariationContextAccessor variationContextAccessor,
         IRequestCache requestCache,
         IOptionsMonitor<AutoLinkOptions> options,
         ILogger<AutoLinker> logger)
     {
-        _registry = registry;
+        _keywords = keywords;
         _umbracoContextAccessor = umbracoContextAccessor;
         _variationContextAccessor = variationContextAccessor;
         _requestCache = requestCache;
@@ -49,17 +49,11 @@ internal sealed class AutoLinker : IAutoLinker
     /// <inheritdoc />
     public IReadOnlyList<AutoLinkPlacement> Preview(
         string markup,
+        CultureKeywordSet keywords,
         Guid? currentPageKey,
-        AutoLinkRequestState state,
-        string? culture = null)
+        AutoLinkRequestState state)
     {
-        if (string.IsNullOrWhiteSpace(markup))
-        {
-            return [];
-        }
-
-        CultureKeywordSet set = _registry.Current.For(culture);
-        if (set.IsEmpty || !set.Matcher!.IsMatch(markup))
+        if (string.IsNullOrWhiteSpace(markup) || keywords.IsEmpty || !keywords.Matcher!.IsMatch(markup))
         {
             return [];
         }
@@ -68,7 +62,7 @@ internal sealed class AutoLinker : IAutoLinker
 
         try
         {
-            Rewrite(markup, set, _options.CurrentValue, currentPageKey, state, placements);
+            Rewrite(markup, keywords, _options.CurrentValue, currentPageKey, state, placements);
         }
         catch (Exception ex)
         {
@@ -86,7 +80,7 @@ internal sealed class AutoLinker : IAutoLinker
             return markup;
         }
 
-        CultureKeywordSet set = _registry.Current.For(CurrentCulture());
+        CultureKeywordSet set = _keywords.Latest.For(CurrentCulture());
         if (set.IsEmpty)
         {
             return markup;

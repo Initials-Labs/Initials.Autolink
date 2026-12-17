@@ -7,6 +7,7 @@ using NSubstitute.Extensions;
 using Initials.AutoLink.Persistence;
 using Initials.AutoLink.Registry;
 using Umbraco.Cms.Core.Models;
+using Umbraco.Cms.Core.Models.PublishedContent;
 using Umbraco.Cms.Core.Routing;
 using Umbraco.Cms.Core.Services;
 using Umbraco.Cms.Core.Web;
@@ -17,14 +18,17 @@ namespace Initials.AutoLink.Tests;
 /// What a rebuild of the real registry hands to the renderer after a keyword row changes.
 /// </summary>
 /// <remarks>
-/// External rows only, so resolution needs no URL provider or content service behind it.
+/// External rows almost everywhere, so resolution needs no URL provider or content service behind it.
 /// </remarks>
 public class RegistryTests
 {
     private const string Keyword = "Initials CX";
     private const string Url = "https://initials.co.uk";
+    private static readonly Guid PageKey = Guid.Parse("44444444-4444-4444-4444-444444444444");
+    private static readonly AsyncLocal<string?> Ambient = new();
 
     private readonly IKeywordMappingStore _mappings = Substitute.For<IKeywordMappingStore>();
+    private readonly IPublishedUrlProvider _urls = Substitute.For<IPublishedUrlProvider>();
     private readonly ManualTime _time = new();
     private readonly KeywordRegistry _registry;
 
@@ -41,7 +45,7 @@ public class RegistryTests
             .AddSingleton(suppressions)
             .AddSingleton(languages)
             .AddSingleton(Substitute.For<IUmbracoContextFactory>())
-            .AddSingleton(Substitute.For<IPublishedUrlProvider>())
+            .AddSingleton(_urls)
             .AddSingleton(Substitute.For<IContentService>())
             .BuildServiceProvider();
 
@@ -155,69 +159,157 @@ public class RegistryTests
     }
 
     [Fact]
-    public void A_render_during_the_first_build_does_not_wait_for_it()
+    public void A_render_before_the_first_build_gets_no_keywords_and_starts_one()
     {
         using var reading = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        _mappings.Configure().GetAll().Returns(_ =>
-        {
-            reading.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
-            return [new KeywordMapping(Keyword, Guid.Empty, Url, null, null, DateTime.UtcNow, "test", "")];
-        });
-
-        Task<Registry.KeywordSnapshot> building = Task.Run(() => _registry.Current);
-        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        BlockedRead(reading, release, label: null);
 
         try
         {
-            Task<Registry.KeywordSnapshot> render = Task.Run(() => _registry.Current);
-
-            Assert.True(render.Wait(TimeSpan.FromSeconds(5)), "A render queued behind the first build.");
-            Assert.True(render.Result.IsEmpty);
+            Assert.True(_registry.Latest.IsEmpty);
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(5)), "A render did not start the first build.");
         }
         finally
         {
             release.Set();
         }
 
-        Assert.True(building.Result.For(null).Targets.ContainsKey(Keyword));
+        Assert.True(_registry.Current.For(null).Targets.ContainsKey(Keyword));
     }
 
     [Fact]
-    public void A_render_during_a_rebuild_takes_the_previous_keywords_without_waiting()
+    public void A_render_during_a_rebuild_takes_the_previous_keywords()
     {
         Stored(label: "Before");
         Assert.Equal("Before", Target().TargetName);
 
         using var reading = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        _mappings.Configure().GetAll().Returns(_ =>
-        {
-            reading.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
-            return [new KeywordMapping(Keyword, Guid.Empty, Url, "After", null, DateTime.UtcNow, "test", "")];
-        });
+        BlockedRead(reading, release, label: "After");
         _registry.Invalidate();
-
-        Task<Registry.KeywordSnapshot> building = Task.Run(() => _registry.Current);
-        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
 
         try
         {
-            _registry.Invalidate();
-            Task<Registry.KeywordSnapshot> render = Task.Run(() => _registry.Current);
+            Assert.Equal("Before", _registry.Latest.For(null).Targets[Keyword].TargetName);
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(5)), "A render did not start the rebuild.");
 
-            Assert.True(render.Wait(TimeSpan.FromSeconds(5)), "A render queued behind the rebuild.");
-            Assert.Equal("Before", render.Result.For(null).Targets[Keyword].TargetName);
+            _registry.Invalidate();
+            Assert.Equal("Before", _registry.Latest.For(null).Targets[Keyword].TargetName);
         }
         finally
         {
             release.Set();
         }
 
-        Assert.Equal("After", building.Result.For(null).Targets[Keyword].TargetName);
+        Assert.Equal("After", Target().TargetName);
     }
+
+    [Fact]
+    public void Renders_start_one_rebuild_however_many_ask()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        BlockedRead(reading, release, label: null);
+
+        try
+        {
+            Parallel.For(0, 50, i => _ = _registry.Latest);
+            Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+            Parallel.For(0, 50, i => _ = _registry.Latest);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        _ = _registry.Current;
+        _mappings.Received(1).GetAll();
+    }
+
+    [Fact]
+    public void The_backoffice_waits_for_a_build_in_progress_rather_than_seeing_no_keywords()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        BlockedRead(reading, release, label: null);
+
+        _ = _registry.Latest;
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+
+        Task<Registry.KeywordSnapshot> backoffice = Task.Run(() => _registry.Current);
+
+        try
+        {
+            Assert.False(backoffice.Wait(TimeSpan.FromMilliseconds(250)), "The backoffice read did not wait.");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(backoffice.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(backoffice.Result.For(null).Targets.ContainsKey(Keyword));
+    }
+
+    [Fact]
+    public void A_background_rebuild_does_not_carry_the_render_async_context()
+    {
+        using var read = new ManualResetEventSlim();
+        string? seen = "not read";
+        _mappings.Configure().GetAll().Returns(_ =>
+        {
+            seen = Ambient.Value;
+            read.Set();
+            return [];
+        });
+
+        Ambient.Value = "render";
+        _ = _registry.Latest;
+        Ambient.Value = null;
+
+        Assert.True(read.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Null(seen);
+    }
+
+    [Fact]
+    public void Renders_do_not_retry_a_failed_build_before_the_wait_is_over()
+    {
+        _mappings.GetAll().Throws(new InvalidOperationException("database unavailable"));
+
+        _ = _registry.Latest;
+        _ = _registry.Current;
+        _ = _registry.Latest;
+        _ = _registry.Latest;
+        _ = _registry.Current;
+
+        _mappings.Received(1).GetAll();
+    }
+
+    [Fact]
+    public void Synonyms_for_one_page_resolve_its_url_once_per_culture()
+    {
+        _urls.GetUrl(PageKey, UrlMode.Relative, null).Returns("/page/");
+        _mappings.Configure().GetAll().Returns(
+        [
+            new KeywordMapping("widget", PageKey, null, null, null, DateTime.UtcNow, "test", ""),
+            new KeywordMapping("widgets", PageKey, null, null, null, DateTime.UtcNow, "test", ""),
+        ]);
+
+        Registry.CultureKeywordSet set = _registry.Current.For(null);
+
+        Assert.Equal("/page/", set.Targets["widget"].Url);
+        Assert.Equal("/page/", set.Targets["widgets"].Url);
+        _urls.Received(1).GetUrl(PageKey, UrlMode.Relative, null);
+    }
+
+    private void BlockedRead(ManualResetEventSlim reading, ManualResetEventSlim release, string? label) =>
+        _mappings.Configure().GetAll().Returns(_ =>
+        {
+            reading.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return [new KeywordMapping(Keyword, Guid.Empty, Url, label, null, DateTime.UtcNow, "test", "")];
+        });
 
     [Fact]
     public void A_new_window_link_adds_noopener_to_the_configured_rel()
