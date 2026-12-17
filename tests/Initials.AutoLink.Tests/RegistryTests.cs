@@ -253,6 +253,46 @@ public class RegistryTests
     }
 
     [Fact]
+    public void The_backoffice_waits_for_a_rebuild_under_way_rather_than_taking_the_old_keywords()
+    {
+        Stored(label: "Before");
+        Assert.Equal("Before", Target().TargetName);
+
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var calling = new ManualResetEventSlim();
+        BlockedRead(reading, release, label: "After");
+        _registry.Invalidate();
+
+        _ = _registry.Latest;
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)), "A render did not start the rebuild.");
+
+        Registry.KeywordSnapshot? seen = null;
+        var backoffice = new Thread(() =>
+        {
+            calling.Set();
+            seen = _registry.Current;
+        });
+
+        try
+        {
+            backoffice.Start();
+            Assert.True(calling.Wait(TimeSpan.FromSeconds(5)));
+            Assert.False(backoffice.Join(TimeSpan.FromMilliseconds(250)), "The backoffice read took the old keywords.");
+
+            Assert.Equal("Before", _registry.Latest.For(null).Targets[Keyword].TargetName);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(backoffice.Join(TimeSpan.FromSeconds(5)));
+        Assert.Equal("After", seen!.For(null).Targets[Keyword].TargetName);
+        _mappings.Received(2).GetAll();
+    }
+
+    [Fact]
     public void A_background_rebuild_does_not_carry_the_render_async_context()
     {
         using var read = new ManualResetEventSlim();
