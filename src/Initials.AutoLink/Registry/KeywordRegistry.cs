@@ -26,7 +26,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly Lock _lock = new();
-    private KeywordSnapshot? _snapshot;
+    private volatile KeywordSnapshot? _snapshot;
     private volatile bool _dirty = true;
     private DateTimeOffset _retryAfter = DateTimeOffset.MinValue;
 
@@ -53,7 +53,12 @@ internal sealed class KeywordRegistry : IKeywordRegistry
                 return current;
             }
 
-            lock (_lock)
+            if (!_lock.TryEnter())
+            {
+                return _snapshot ?? KeywordSnapshot.Empty;
+            }
+
+            try
             {
                 if (!_dirty && _snapshot is not null)
                 {
@@ -86,6 +91,10 @@ internal sealed class KeywordRegistry : IKeywordRegistry
 
                 _snapshot = rebuilt;
                 return rebuilt;
+            }
+            finally
+            {
+                _lock.Exit();
             }
         }
     }

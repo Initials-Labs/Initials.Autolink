@@ -155,6 +155,71 @@ public class RegistryTests
     }
 
     [Fact]
+    public void A_render_during_the_first_build_does_not_wait_for_it()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        _mappings.Configure().GetAll().Returns(_ =>
+        {
+            reading.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return [new KeywordMapping(Keyword, Guid.Empty, Url, null, null, DateTime.UtcNow, "test", "")];
+        });
+
+        Task<Registry.KeywordSnapshot> building = Task.Run(() => _registry.Current);
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+
+        try
+        {
+            Task<Registry.KeywordSnapshot> render = Task.Run(() => _registry.Current);
+
+            Assert.True(render.Wait(TimeSpan.FromSeconds(5)), "A render queued behind the first build.");
+            Assert.True(render.Result.IsEmpty);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.True(building.Result.For(null).Targets.ContainsKey(Keyword));
+    }
+
+    [Fact]
+    public void A_render_during_a_rebuild_takes_the_previous_keywords_without_waiting()
+    {
+        Stored(label: "Before");
+        Assert.Equal("Before", Target().TargetName);
+
+        using var reading = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        _mappings.Configure().GetAll().Returns(_ =>
+        {
+            reading.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return [new KeywordMapping(Keyword, Guid.Empty, Url, "After", null, DateTime.UtcNow, "test", "")];
+        });
+        _registry.Invalidate();
+
+        Task<Registry.KeywordSnapshot> building = Task.Run(() => _registry.Current);
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+
+        try
+        {
+            _registry.Invalidate();
+            Task<Registry.KeywordSnapshot> render = Task.Run(() => _registry.Current);
+
+            Assert.True(render.Wait(TimeSpan.FromSeconds(5)), "A render queued behind the rebuild.");
+            Assert.Equal("Before", render.Result.For(null).Targets[Keyword].TargetName);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        Assert.Equal("After", building.Result.For(null).Targets[Keyword].TargetName);
+    }
+
+    [Fact]
     public void A_new_window_link_adds_noopener_to_the_configured_rel()
     {
         Stored(newWindow: true);

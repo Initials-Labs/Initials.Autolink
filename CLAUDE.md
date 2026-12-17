@@ -459,9 +459,15 @@ in the same commit.
 - Every rebuild swaps in its snapshot; the stamp decides only whether the rebuild is logged, so a publish that
   changes nothing about the keywords does not add a log line.
 - The dirty flag is cleared *before* the build reads the stores, not after. Cleared after, an `Invalidate()`
-  landing mid-build was wiped out and the change it announced waited for the next unrelated one. Consequence:
-  during a rebuild, other renders take the previous snapshot from the lock-free path instead of queueing on the
-  lock. That is the snapshot they would have got a moment earlier, and nothing waits on a rebuild any more.
+  landing mid-build was wiped out and the change it announced waited for the next unrelated one.
+- Only one thread builds, and no other render waits for it: the lock is taken with `TryEnter`, and a render that
+  does not get it takes the previous snapshot, or the empty one if there never was one. The lock-free path alone
+  did not cover two cases, both of which queued every render on the lock behind a build: the first build after
+  start-up (no snapshot yet), and an `Invalidate()` landing mid-build (dirty again before the build finishes).
+  The first one took a production site down for four minutes after each restart, from 16 December 2026: a
+  cold-start build is slow, the queued renders held the thread pool, and the build's own blocking calls into
+  async Umbraco code then waited for pool threads that never came free. The cost is that pages rendered during
+  the first build after a restart carry no auto-links; the renderer does not cache, so the next render has them.
 - The singleton registry resolves scoped services (stores, `IUmbracoContextFactory`, URL provider) from a fresh
   `IServiceScope` per rebuild. Blocking on the async `ILanguageService` is fine there: rebuilds happen on keyword
   changes, not per render, and there is no synchronisation context to deadlock against.
@@ -469,8 +475,8 @@ in the same commit.
   null for a non-varying page, hence the `Name` fallback. A failed rebuild logs, keeps serving the last good
   snapshot (empty only if there never was one) and stays dirty, retrying no sooner than 30 seconds later. It
   used to swap in the empty snapshot and mark itself clean, so one database blip unlinked the whole site until
-  the next publish. The delay is there because rebuilds happen under a lock on the render path, and retrying on
-  every render during an outage would queue every page behind a database timeout.
+  the next publish. The delay is there because a rebuild runs on the render that triggers it, and retrying on
+  every render during an outage would put a database timeout in front of one page after another.
 - `RelFor` is one rule: the configured `ExternalLinkRel` tokens go on every external link, and a row's `Nofollow`
   adds or removes that single token. The first version only applied the configured string when it contained
   "nofollow", so configuring `noopener` alone produced no `rel` at all.
