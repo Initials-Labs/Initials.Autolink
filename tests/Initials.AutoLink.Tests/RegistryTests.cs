@@ -228,7 +228,7 @@ public class RegistryTests
     }
 
     [Fact]
-    public void The_backoffice_waits_for_a_build_in_progress_rather_than_seeing_no_keywords()
+    public async Task The_backoffice_waits_for_a_build_in_progress_rather_than_seeing_no_keywords()
     {
         using var reading = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
@@ -241,15 +241,16 @@ public class RegistryTests
 
         try
         {
-            Assert.False(backoffice.Wait(TimeSpan.FromMilliseconds(250)), "The backoffice read did not wait.");
+            Task first = await Task.WhenAny(backoffice, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            Assert.NotSame(backoffice, first);
         }
         finally
         {
             release.Set();
         }
 
-        Assert.True(backoffice.Wait(TimeSpan.FromSeconds(5)));
-        Assert.True(backoffice.Result.For(null).Targets.ContainsKey(Keyword));
+        Registry.KeywordSnapshot snapshot = await backoffice.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(snapshot.For(null).Targets.ContainsKey(Keyword));
     }
 
     [Fact]
