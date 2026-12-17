@@ -4,6 +4,7 @@ using Initials.AutoLink.Api.Models;
 using Initials.AutoLink.Models;
 using Initials.AutoLink.Persistence;
 using Initials.AutoLink.Registry;
+using Umbraco.Cms.Core.Services;
 
 namespace Initials.AutoLink.Api.Controllers;
 
@@ -18,16 +19,15 @@ namespace Initials.AutoLink.Api.Controllers;
 /// </remarks>
 public sealed class KeywordMappingController : AutoLinkControllerBase
 {
-    /// <summary>Matches the column width, so an over-long keyword is a 400 rather than a database error.</summary>
-    private const int MaxKeywordLength = 255;
-
     private readonly IKeywordRegistry _registry;
     private readonly IKeywordMappingStore _store;
+    private readonly ILanguageService _languages;
 
-    public KeywordMappingController(IKeywordRegistry registry, IKeywordMappingStore store)
+    public KeywordMappingController(IKeywordRegistry registry, IKeywordMappingStore store, ILanguageService languages)
     {
         _registry = registry;
         _store = store;
+        _languages = languages;
     }
 
     /// <summary>
@@ -105,16 +105,16 @@ public sealed class KeywordMappingController : AutoLinkControllerBase
     [HttpPut("mapping")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public IActionResult Save(SaveKeywordMappingRequestModel model)
+    public async Task<IActionResult> Save(SaveKeywordMappingRequestModel model)
     {
-        if (string.IsNullOrWhiteSpace(model.Keyword))
+        if (RequestValidation.KeywordProblem(model.Keyword, "A keyword is needed.") is { } keywordProblem)
         {
-            return BadRequest("A keyword is needed.");
+            return BadRequest(keywordProblem);
         }
 
-        if (model.Keyword.Trim().Length > MaxKeywordLength)
+        if (await RequestValidation.CultureProblemAsync(_languages, model.Culture) is { } cultureProblem)
         {
-            return BadRequest($"A keyword cannot be longer than {MaxKeywordLength} characters.");
+            return BadRequest(cultureProblem);
         }
 
         bool wantsExternal = !string.IsNullOrWhiteSpace(model.ExternalUrl);
@@ -133,14 +133,26 @@ public sealed class KeywordMappingController : AutoLinkControllerBase
                 return BadRequest("An external link must be an absolute http or https URL.");
             }
 
-            destination = KeywordDestination.External(url, model.Label?.Trim(), model.Nofollow, model.OpenInNewWindow);
+            if (url.Length > ColumnLength.ExternalUrl)
+            {
+                return BadRequest($"An external link cannot be longer than {ColumnLength.ExternalUrl} characters.");
+            }
+
+            string? label = model.Label?.Trim();
+
+            if (label?.Length > ColumnLength.Label)
+            {
+                return BadRequest($"A link title cannot be longer than {ColumnLength.Label} characters.");
+            }
+
+            destination = KeywordDestination.External(url, label, model.Nofollow, model.OpenInNewWindow);
         }
         else
         {
             destination = KeywordDestination.Page(model.TargetKey);
         }
 
-        _store.Save(model.Keyword, destination, User.Identity?.Name, model.Culture ?? string.Empty);
+        _store.Save(model.Keyword, destination, RequestValidation.Author(User), model.Culture ?? string.Empty);
 
         return Ok();
     }

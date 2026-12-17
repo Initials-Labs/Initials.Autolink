@@ -239,9 +239,13 @@ cache is async-only in v17.
 
 - Sorted **longest first**, so `Claude AI Sonnet` beats `Claude` where both start at the same
   position.
-- Each keyword is wrapped in `(?<!\w)` and `(?!\w)` rather than `\b`: no word character on either
-  side. `\b` only means "edge of a word" next to a word character, so it would let `.NET` match inside
-  `ASP.NET` and stop `C#` ever matching.
+- The whole list is wrapped **once** in `(?<!\w)` and `(?!\w)`, as `(?<!\w)(?:a|b|…)(?!\w)`, rather
+  than using `\b`: no word character on either side. `\b` only means "edge of a word" next to a word
+  character, so it would let `.NET` match inside `ASP.NET` and stop `C#` ever matching.
+- Once, not per keyword. Per-keyword lookarounds made matching grow with the keyword count (about
+  53 ms against 7 KB of text at 300 keywords, against 3.8 ms now). Matches are identical: when the
+  longer keyword fails its end check, the engine backtracks to the shorter one, so `Claude AIs` still
+  links `Claude`.
 - `IgnoreCase | Compiled | CultureInvariant`.
 
 Built from resolved keywords only. Suppressed keywords resolve, so they are in the matcher and
@@ -576,9 +580,14 @@ Both deletes are **idempotent**: removing something absent returns success, beca
 caller asked for already holds. They used to 404, which made a scope mismatch look like an error an
 editor could not clear.
 
-`PUT /mapping` validates that exactly one of `targetKey` and `externalUrl` is supplied, caps the
-keyword at 255 characters to match the column, and normalises an external URL through
-`ExternalUrl.TryNormalise`.
+`PUT /mapping` validates that exactly one of `targetKey` and `externalUrl` is supplied and normalises
+an external URL through `ExternalUrl.TryNormalise`. Both `PUT`s check every stored string against its
+column (`ColumnLength`): keyword 255, external URL 2048, label 255, culture 20. They also require the
+culture to be empty or one of the site's languages. Each failure is a 400 with a message, not a
+database error. SQLite ignores column widths, so only SQL Server ever showed that as a 500.
+
+`GET /scan` runs one at a time. A second request waits its turn, and can be cancelled while it waits.
+Reconciling relations is serialized too.
 
 ### Authorization
 
@@ -690,13 +699,16 @@ Everything degrades toward "renders unlinked" rather than "throws".
 
 ## 15. Tests
 
-54 tests in `tests/Initials.AutoLink.Tests`, xUnit and NSubstitute.
+`tests/Initials.AutoLink.Tests`, xUnit and NSubstitute. Not every file is listed below.
 
 | File | Covers |
 |---|---|
 | `AutoLinkerTests` | Word boundaries, longest-first, skipped elements, no nested anchors, attributes untouched, per-keyword cap, hand-link detection, self-linking, external markup and `rel`, suppressed keywords reserving their span |
 | `ResolutionTests` | `ExternalUrl` validation including `javascript:` and `data:`, culture fallback, row precedence, narrowest suppression, budget vs reporting tallies |
 | `RelationTests` | Relation direction, only-linked-mentions recorded, external excluded, culture dedup, stale removal, cleanup in both directions, missing relation type |
+| `RegistryRulesTests` | `rel` rules, the stamp, the matcher's boundary rule, and the boundary-once pattern pinned against the old per-keyword one |
+| `KeywordMappingControllerTests` | `PUT /mapping` validation: destination rules, URL scheme, column lengths, cultures |
+| `ConcurrencyTests` | Scans and reconciles never overlapping, a waiting scan being cancellable, `PUT /suppression` validation |
 | `TestLinker` | Builds an `AutoLinker` over a hand-made set using the **real** `KeywordMatcher`, so tests exercise the shipped matching rules |
 
 `TestLinker` using the real matcher is deliberate: what ships and what is tested cannot disagree
