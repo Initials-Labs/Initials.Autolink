@@ -466,7 +466,8 @@ corrected.
 Guid to int goes through `IIdKeyMap.GetIdForKey`, memoised per reconcile since the same pages recur
 across cultures.
 
-Triggered from `GET /scan`, which the dashboard calls on load. A read
+Triggered from `GET /scan`, which the dashboard calls on load and after a keyword changes, and from
+`POST /scan/pages` after a suppression changes, scoped to the pages it rescanned. A read
 with a write behind it is not lovely; the trade is that the scan is the only thing that knows the
 answer and already walks every published page, and stale relations mean a delete warning that lies.
 
@@ -572,6 +573,7 @@ All under `/umbraco/management/api/v1/autolink`, versioned, with their own Swagg
 | PUT | `/mapping` | Create a keyword or repoint one |
 | DELETE | `/mapping?keyword=&culture=` | Remove a keyword |
 | GET | `/scan` | Dry-run report, and reconciles relations |
+| POST | `/scan/pages` | The same, for the listed pages only (`{ "pageKeys": [...] }`) |
 | PUT | `/suppression` | Switch a keyword off |
 | DELETE | `/suppression?keyword=&pageKey=&culture=` | Switch it back on |
 | DELETE | `/data?confirm=remove-autolink-data` | Teardown, admin only |
@@ -586,8 +588,13 @@ column (`ColumnLength`): keyword 255, external URL 2048, label 255, culture 20. 
 culture to be empty or one of the site's languages. Each failure is a 400 with a message, not a
 database error. SQLite ignores column widths, so only SQL Server ever showed that as a 500.
 
-`GET /scan` runs one at a time. A second request waits its turn, and can be cancelled while it waits.
-Reconciling relations is serialized too.
+`GET /scan` and `POST /scan/pages` share one gate: one scan at a time, whole-site or not. A second
+request waits its turn, and can be cancelled while it waits. Reconciling relations is serialized too.
+
+`POST /scan/pages` is a POST because switching a keyword off everywhere can name every page that
+mentions it, which outgrows a query string. Its report carries `scope`, the pages it covered, and
+reconciling it only touches relations whose mentioning page is in that scope. A partial report
+reconciled as if it covered the whole site would delete every other page's relations.
 
 ### Authorization
 

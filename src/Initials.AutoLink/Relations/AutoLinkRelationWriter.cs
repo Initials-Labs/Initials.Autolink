@@ -15,7 +15,8 @@ public interface IAutoLinkRelationWriter
 {
     /// <summary>
     /// Reconciles the stored relations against a scan, adding the ones that are missing and removing the ones that
-    /// no longer hold. Returns what changed. Safe to call concurrently: calls run one at a time.
+    /// no longer hold. A partial scan (one with a <see cref="AutoLinkScanReport.Scope"/>) only touches relations
+    /// from the pages it covered. Returns what changed. Safe to call concurrently: calls run one at a time.
     /// </summary>
     AutoLinkRelationChanges Reconcile(AutoLinkScanReport report);
 
@@ -88,12 +89,19 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
             return default;
         }
 
-        HashSet<(int Parent, int Child)> wanted = Wanted(report);
+        var ids = new Dictionary<Guid, int?>();
+        HashSet<int>? scope = ScopeIds(ids, report);
+        HashSet<(int Parent, int Child)> wanted = Wanted(ids, report, scope);
 
         var existing = new Dictionary<(int Parent, int Child), IRelation>();
 
         foreach (IRelation relation in _relationService.GetAllRelationsByRelationType(relationType.Id) ?? [])
         {
+            if (scope is not null && !scope.Contains(relation.ParentId))
+            {
+                continue;
+            }
+
             existing.TryAdd((relation.ParentId, relation.ChildId), relation);
         }
 
@@ -125,7 +133,8 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
         if (changes.Any)
         {
             _logger.LogInformation(
-                "Auto-link relations reconciled: {Added} added, {Removed} removed, {Total} now recorded.",
+                "Auto-link relations reconciled across {Scope}: {Added} added, {Removed} removed, {Total} now recorded there.",
+                scope is null ? "the whole site" : $"{scope.Count} page(s)",
                 changes.Added,
                 changes.Removed,
                 wanted.Count);
@@ -176,16 +185,18 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
     /// <summary>
     /// The relations the report says should exist: mentioning page as parent, target page as child.
     /// </summary>
-    private HashSet<(int Parent, int Child)> Wanted(AutoLinkScanReport report)
+    private HashSet<(int Parent, int Child)> Wanted(
+        Dictionary<Guid, int?> ids,
+        AutoLinkScanReport report,
+        HashSet<int>? scope)
     {
         var wanted = new HashSet<(int, int)>();
-        var ids = new Dictionary<Guid, int?>();
 
         foreach (ScannedPage page in report.Pages)
         {
             int? mentioningId = Resolve(ids, page.PageKey);
 
-            if (mentioningId is null)
+            if (mentioningId is null || (scope is not null && !scope.Contains(mentioningId.Value)))
             {
                 continue;
             }
@@ -214,6 +225,29 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
         }
 
         return wanted;
+    }
+
+    /// <summary>
+    /// The integer ids of the mentioning pages a partial scan covered, or null when the scan covered the whole site.
+    /// </summary>
+    private HashSet<int>? ScopeIds(Dictionary<Guid, int?> ids, AutoLinkScanReport report)
+    {
+        if (report.Scope is null)
+        {
+            return null;
+        }
+
+        var scope = new HashSet<int>();
+
+        foreach (Guid key in report.Scope)
+        {
+            if (Resolve(ids, key) is { } id)
+            {
+                scope.Add(id);
+            }
+        }
+
+        return scope;
     }
 
     /// <summary>Guid to integer id, memoised per reconcile since the same pages recur across cultures.</summary>

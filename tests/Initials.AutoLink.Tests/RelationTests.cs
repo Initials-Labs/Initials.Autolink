@@ -103,6 +103,40 @@ public class RelationTests
     }
 
     [Fact]
+    public void A_partial_scan_leaves_relations_from_pages_it_did_not_cover()
+    {
+        IRelation elsewhere = Relation(OtherId, TargetId);
+        IRelation stale = Relation(MentioningId, OtherId);
+        (IRelationService service, IRelationType type) = Service(elsewhere, stale);
+        var writer = new AutoLinkRelationWriter(service, IdMap(), NullLogger<AutoLinkRelationWriter>.Instance);
+
+        AutoLinkRelationChanges changes = writer.Reconcile(
+            new AutoLinkScanReport("test", 1, 0, [Page(Mentioning, "en-GB", Linked("Umbraco", Target))], [])
+            {
+                Scope = [Mentioning],
+            });
+
+        service.Received(1).Relate(MentioningId, TargetId, type);
+        service.Received(1).Delete(stale);
+        service.DidNotReceive().Delete(elsewhere);
+        Assert.Equal(new AutoLinkRelationChanges(1, 1), changes);
+    }
+
+    [Fact]
+    public void A_partial_scan_of_a_page_with_nothing_left_to_link_clears_its_relations()
+    {
+        IRelation elsewhere = Relation(OtherId, TargetId);
+        IRelation stale = Relation(MentioningId, TargetId);
+        (IRelationService service, _) = Service(elsewhere, stale);
+        var writer = new AutoLinkRelationWriter(service, IdMap(), NullLogger<AutoLinkRelationWriter>.Instance);
+
+        writer.Reconcile(new AutoLinkScanReport("test", 1, 0, [], []) { Scope = [Mentioning] });
+
+        service.Received(1).Delete(stale);
+        service.DidNotReceive().Delete(elsewhere);
+    }
+
+    [Fact]
     public void A_scan_run_before_any_keywords_were_built_leaves_the_relations_alone()
     {
         IRelation existing = Relation(MentioningId, TargetId);
