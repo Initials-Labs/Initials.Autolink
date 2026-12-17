@@ -449,7 +449,12 @@ in the same commit.
 - `KeywordMatcher` is its own type so longest-first and the boundary rule are tested directly, and so the registry
   and the tests cannot disagree about what is matchable. The boundary is a lookaround pair, not `\b`: the first
   version only applied `\b` where the keyword started or ended in a word character, which let `.NET` match inside
-  `ASP.NET`. Suppressed keywords stay in the automaton
+  `ASP.NET` (and `\b` everywhere would stop `C#` ever matching). The pair wraps the whole alternation **once**,
+  `(?<!\w)(?:a|b|…)(?!\w)`, not each keyword. Per-keyword lookarounds stop .NET from optimizing the list
+  and redo the checks for every keyword at every position. Measured on .NET 10 against 7 KB of text with no match:
+  0.64 vs 0.21 ms at 10 keywords, 6.6 vs 0.66 ms at 50, 53 vs 3.8 ms at 300, and a 300-keyword build drops from
+  31 to 1.7 ms. Matches are identical: when the longer keyword fails its end check, backtracking tries the shorter
+  one, so `Claude AIs` still gives `Claude`. A test pins this against the old per-keyword pattern. Suppressed keywords stay in the automaton
   and reserve their span (decision 5); an unresolved keyword is absent and reserves nothing.
 - "First occurrence per page" state (`AutoLinkRequestState`) also tallies skip *reports* separately per reason,
   capped, so five mentions produce one row per reason instead of five identical ones.

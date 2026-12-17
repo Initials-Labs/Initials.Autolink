@@ -19,24 +19,19 @@ internal static class KeywordMatcher
 
     /// <summary>
     /// One regex for the whole keyword set, sorted longest first so that where two keywords start at the same
-    /// position the more specific one wins.
+    /// position the more specific one wins. A keyword must not have a word character on either side.
     /// </summary>
     public static Regex Build(IEnumerable<string> keywords)
     {
-        string pattern = string.Join(
+        string alternation = string.Join(
             '|',
             keywords
                 .OrderByDescending(k => k.Length)
                 .ThenBy(k => k, StringComparer.Ordinal)
-                .Select(ToBoundedPattern));
+                .Select(Regex.Escape));
 
-        return new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        return new Regex(
+            $@"(?<!\w)(?:{alternation})(?!\w)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
     }
-
-    /// <summary>
-    /// A keyword must not have a word character on either side. Lookarounds rather than \b, because \b only means
-    /// "edge of a word" next to a word character: it would let ".NET" match inside "ASP.NET" and stop "C#" ever
-    /// matching at all.
-    /// </summary>
-    private static string ToBoundedPattern(string keyword) => $@"(?<!\w){Regex.Escape(keyword)}(?!\w)";
 }
