@@ -51,14 +51,27 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
     {
         AutoLinkScanReport report = await _scanner.ScanAsync(cancellationToken);
 
-        try
+        Reconcile(report);
+
+        return Ok(report);
+    }
+
+    /// <summary>
+    /// Runs the same dry run over the given pages only, and reconciles only their relations.
+    /// </summary>
+    [HttpPost("scan/pages")]
+    [ProducesResponseType(typeof(AutoLinkScanReport), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ScanPages(ScanPagesRequestModel model, CancellationToken cancellationToken)
+    {
+        if (model.PageKeys is not { Count: > 0 })
         {
-            _relations.Reconcile(report);
+            return BadRequest("Name at least one page to scan.");
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "The scan succeeded but the auto-link relations could not be reconciled.");
-        }
+
+        AutoLinkScanReport report = await _scanner.ScanPagesAsync(model.PageKeys, cancellationToken);
+
+        Reconcile(report);
 
         return Ok(report);
     }
@@ -107,5 +120,17 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
         bool removed = _suppressions.Allow(keyword, pageKey, culture ?? string.Empty);
 
         return Ok(new { removed });
+    }
+
+    private void Reconcile(AutoLinkScanReport report)
+    {
+        try
+        {
+            _relations.Reconcile(report);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The scan succeeded but the auto-link relations could not be reconciled.");
+        }
     }
 }

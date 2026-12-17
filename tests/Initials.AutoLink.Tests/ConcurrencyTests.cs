@@ -54,6 +54,68 @@ public class ConcurrencyTests
     }
 
     [Fact]
+    public async Task A_page_scan_waits_for_a_site_scan_to_finish()
+    {
+        int running = 0;
+        int mostAtOnce = 0;
+
+        var registry = Substitute.For<IKeywordRegistry>();
+        registry.Current.Returns(_ =>
+        {
+            int now = Interlocked.Increment(ref running);
+            InterlockedMax(ref mostAtOnce, now);
+            Thread.Sleep(100);
+            Interlocked.Decrement(ref running);
+            return KeywordSnapshot.Empty;
+        });
+
+        AutoLinkScanner scanner = Scanner(registry);
+
+        Task site = Task.Run(() => scanner.ScanAsync());
+        Task pages = Task.Run(() => scanner.ScanPagesAsync([Guid.NewGuid()]));
+
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => site);
+        await Assert.ThrowsAnyAsync<InvalidOperationException>(() => pages);
+
+        Assert.Equal(1, mostAtOnce);
+    }
+
+    [Fact]
+    public async Task A_page_scan_with_no_pages_is_rejected()
+    {
+        var scanner = Substitute.For<IAutoLinkScanner>();
+        AutoLinkReportController controller = ReportController(Substitute.For<IKeywordSuppressionStore>(), scanner);
+
+        IActionResult result = await controller.ScanPages(new ScanPagesRequestModel(), CancellationToken.None);
+
+        Assert.IsType<BadRequestObjectResult>(result);
+        await scanner.DidNotReceiveWithAnyArgs().ScanPagesAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task A_page_scan_reconciles_the_scoped_report_it_returns()
+    {
+        Guid page = Guid.NewGuid();
+        var report = new AutoLinkScanReport("test", 1, 0, [], []) { Scope = [page] };
+
+        var scanner = Substitute.For<IAutoLinkScanner>();
+        scanner.ScanPagesAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>()).Returns(report);
+
+        var relations = Substitute.For<IAutoLinkRelationWriter>();
+        AutoLinkReportController controller = ReportController(
+            Substitute.For<IKeywordSuppressionStore>(), scanner, relations);
+
+        IActionResult result = await controller.ScanPages(
+            new ScanPagesRequestModel { PageKeys = [page] }, CancellationToken.None);
+
+        Assert.Same(report, Assert.IsType<OkObjectResult>(result).Value);
+        await scanner.Received(1).ScanPagesAsync(
+            Arg.Is<IReadOnlyCollection<Guid>>(keys => keys.SequenceEqual(new[] { page })),
+            Arg.Any<CancellationToken>());
+        relations.Received(1).Reconcile(report);
+    }
+
+    [Fact]
     public async Task A_scan_waiting_its_turn_can_be_cancelled_without_running()
     {
         using var release = new ManualResetEventSlim();
@@ -202,11 +264,14 @@ public class ConcurrencyTests
         store.Received(1).Suppress("Umbraco", Guid.Empty, Arg.Any<string?>(), "en-GB");
     }
 
-    private static AutoLinkReportController ReportController(IKeywordSuppressionStore store) =>
+    private static AutoLinkReportController ReportController(
+        IKeywordSuppressionStore store,
+        IAutoLinkScanner? scanner = null,
+        IAutoLinkRelationWriter? relations = null) =>
         new(
-            Substitute.For<IAutoLinkScanner>(),
+            scanner ?? Substitute.For<IAutoLinkScanner>(),
             store,
-            Substitute.For<IAutoLinkRelationWriter>(),
+            relations ?? Substitute.For<IAutoLinkRelationWriter>(),
             KeywordMappingControllerTests.Languages("en-GB"),
             NullLogger<AutoLinkReportController>.Instance)
         {

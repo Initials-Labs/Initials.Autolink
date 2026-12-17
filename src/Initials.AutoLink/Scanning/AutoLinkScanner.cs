@@ -27,6 +27,14 @@ public interface IAutoLinkScanner
     /// made while another is running waits for it to finish, and can be cancelled while it waits.
     /// </summary>
     Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reports what the linker would do on the given pages only, in every culture they are published in. Pages that
+    /// are not published are left out. Shares the one-at-a-time rule with <see cref="ScanAsync"/>.
+    /// </summary>
+    Task<AutoLinkScanReport> ScanPagesAsync(
+        IReadOnlyCollection<Guid> pageKeys,
+        CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc />
@@ -73,13 +81,25 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
     }
 
     /// <inheritdoc />
-    public async Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default)
+    public Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default) =>
+        ScanGatedAsync(pageKeys: null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AutoLinkScanReport> ScanPagesAsync(
+        IReadOnlyCollection<Guid> pageKeys,
+        CancellationToken cancellationToken = default) =>
+        ScanGatedAsync(pageKeys.Distinct().ToList(), cancellationToken);
+
+    private async Task<AutoLinkScanReport> ScanGatedAsync(
+        IReadOnlyList<Guid>? pageKeys,
+        CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
 
         try
         {
-            return await ScanOnceAsync(cancellationToken);
+            AutoLinkScanReport report = await ScanOnceAsync(pageKeys, cancellationToken);
+            return report with { Scope = pageKeys };
         }
         finally
         {
@@ -87,7 +107,9 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
         }
     }
 
-    private async Task<AutoLinkScanReport> ScanOnceAsync(CancellationToken cancellationToken)
+    private async Task<AutoLinkScanReport> ScanOnceAsync(
+        IReadOnlyList<Guid>? pageKeys,
+        CancellationToken cancellationToken)
     {
         AutoLinkOptions options = _options.CurrentValue;
         KeywordSnapshot snapshot = _registry.Current;
@@ -115,7 +137,7 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
             return new AutoLinkScanReport(snapshot.Stamp, 0, 0, [], []);
         }
 
-        foreach (Guid key in EnumeratePublishedKeys(contentService))
+        foreach (Guid key in pageKeys ?? EnumeratePublishedKeys(contentService))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
