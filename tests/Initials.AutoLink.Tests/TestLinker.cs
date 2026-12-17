@@ -27,8 +27,7 @@ internal static class TestLinker
 
     public static AutoLinker Create(CultureKeywordSet set, AutoLinkOptions? options = null)
     {
-        var registry = Substitute.For<IKeywordRegistry>();
-        registry.Current.Returns(new KeywordSnapshot(
+        var keywords = new FixedKeywords(new KeywordSnapshot(
             new Dictionary<string, CultureKeywordSet>(StringComparer.OrdinalIgnoreCase)
             {
                 [KeywordSnapshot.InvariantCulture] = set,
@@ -39,12 +38,18 @@ internal static class TestLinker
         monitor.CurrentValue.Returns(options ?? new AutoLinkOptions());
 
         return new AutoLinker(
-            registry,
+            keywords,
             Substitute.For<IUmbracoContextAccessor>(),
             Substitute.For<IVariationContextAccessor>(),
             Substitute.For<IRequestCache>(),
             monitor,
             NullLogger<AutoLinker>.Instance);
+    }
+
+    /// <summary>Hands the linker one fixed snapshot. A substitute cannot proxy the internal interface.</summary>
+    private sealed class FixedKeywords(KeywordSnapshot snapshot) : IKeywordSnapshotSource
+    {
+        public KeywordSnapshot Latest => snapshot;
     }
 
     /// <summary>A set where each keyword points at a page, with no suppressions.</summary>

@@ -1,4 +1,5 @@
 using Initials.AutoLink.Models;
+using Initials.AutoLink.Registry;
 
 namespace Initials.AutoLink.Linking;
 
@@ -19,14 +20,14 @@ internal interface IAutoLinker
     /// cannot disagree with what the renderer does.
     /// </summary>
     /// <param name="markup">The rich text to examine.</param>
+    /// <param name="keywords">The keyword set to match against, taken once by the caller for the whole scan.</param>
     /// <param name="currentPageKey">Page the markup belongs to, for self-link and suppression checks.</param>
     /// <param name="state">Caller-supplied budget, so a scan can give each page a fresh one.</param>
-    /// <param name="culture">Culture whose keyword set to match against, empty or null for the invariant one.</param>
     IReadOnlyList<AutoLinkPlacement> Preview(
         string markup,
+        CultureKeywordSet keywords,
         Guid? currentPageKey,
-        AutoLinkRequestState state,
-        string? culture = null);
+        AutoLinkRequestState state);
 
     /// <summary>
     /// Stops linking for the current async flow until disposed. A scan reads converted property values to get

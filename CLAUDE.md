@@ -459,18 +459,40 @@ in the same commit.
 - Every rebuild swaps in its snapshot; the stamp decides only whether the rebuild is logged, so a publish that
   changes nothing about the keywords does not add a log line.
 - The dirty flag is cleared *before* the build reads the stores, not after. Cleared after, an `Invalidate()`
-  landing mid-build was wiped out and the change it announced waited for the next unrelated one. Consequence:
-  during a rebuild, other renders take the previous snapshot from the lock-free path instead of queueing on the
-  lock. That is the snapshot they would have got a moment earlier, and nothing waits on a rebuild any more.
+  landing mid-build was wiped out and the change it announced waited for the next unrelated one.
+- **Renders never build and never wait.** The renderer reads `Latest` (internal `IKeywordSnapshotSource`), which
+  returns whatever is built, or the empty snapshot before the first build, and when stale queues one rebuild on
+  its own thread. Everything else reads `Current`, which waits for the lock and returns a real build. The renders
+  used to take the lock themselves, and that took a production site down for four minutes after each restart from
+  16 December 2026. With no snapshot yet, every render queued behind the cold-start build. The queued renders held
+  the thread pool, and the build's blocking calls into async Umbraco code then waited for pool threads that never
+  came free. PR #7 fixed the queueing with `TryEnter`, but that still built on whichever request won the lock,
+  and handed the empty snapshot to the audit scan too.
+- **The split is the point: the backoffice must not get the placeholder.** A scan against the empty snapshot
+  reports no links, and reconciling that deleted every relation, which silenced every delete warning until the
+  next scan. The keywords screen would have shown every row as unresolved. Those callers are rare, so they wait.
+  `Reconcile` still refuses a report stamped `UnbuiltStamp`, since `Current` returns the empty snapshot when the
+  very first build failed and is inside its retry delay.
+- The background rebuild runs `LongRunning`, so it does not need a free pool thread to start, and with
+  `ExecutionContext` flow suppressed. A render's ambient Umbraco scope and context live in `AsyncLocal`s, and a
+  build on another thread nesting under a request's scope fails when the request disposes it first. One rebuild is
+  queued at a time (an interlocked flag). An invalidation landing mid-build leaves the registry dirty, and the
+  next render queues the next rebuild.
+- The migration handler invalidates and queues a build once the plans have run. That gives the first renders after
+  a restart the best chance of finding keywords. It also throws away anything a render built while a table was
+  being rebuilt, which the missing-table fallback would otherwise have kept as a clean, empty set.
 - The singleton registry resolves scoped services (stores, `IUmbracoContextFactory`, URL provider) from a fresh
-  `IServiceScope` per rebuild. Blocking on the async `ILanguageService` is fine there: rebuilds happen on keyword
-  changes, not per render, and there is no synchronisation context to deadlock against.
+  `IServiceScope` per rebuild. Blocking on the async `ILanguageService` holds only the build's own thread, or a
+  backoffice request's. That is why it is tolerable, not the old reasoning ("rebuilds are rare"), which was what
+  the outage disproved.
+- URLs are resolved once per target page per culture within a build, not once per keyword: synonyms and plurals
+  share a page, and URL resolution is most of the build cost.
 - One `IContentService.GetByIds` fetches every target page, shared across cultures; `GetCultureName` returns
   null for a non-varying page, hence the `Name` fallback. A failed rebuild logs, keeps serving the last good
   snapshot (empty only if there never was one) and stays dirty, retrying no sooner than 30 seconds later. It
   used to swap in the empty snapshot and mark itself clean, so one database blip unlinked the whole site until
-  the next publish. The delay is there because rebuilds happen under a lock on the render path, and retrying on
-  every render during an outage would queue every page behind a database timeout.
+  the next publish. The delay is there because every render during an outage would otherwise queue a fresh
+  rebuild the moment the last one failed, holding the database to one timeout after another.
 - `RelFor` is one rule: the configured `ExternalLinkRel` tokens go on every external link, and a row's `Nofollow`
   adds or removes that single token. The first version only applied the configured string when it contained
   "nofollow", so configuring `noopener` alone produced no `rel` at all.
@@ -512,6 +534,9 @@ in the same commit.
   honours the caps exactly as a request would. An unroutable variant is recorded, not dropped — "my page is
   missing from the report" is otherwise unanswerable. One broken property logs and continues. No short-circuit
   on an empty snapshot: "0 pages scanned" on a walk that never happened reads as a broken scan.
+- The scan takes one snapshot up front and hands each culture's set to `Preview`. `Preview` used to read the
+  registry per fragment, so a rebuild landing mid-scan could give one report links from two keyword sets under
+  one stamp.
 - Relations: written from the scan (render-time writing would mean database writes on the front end), only for
   mentions that actually became anchors, deduplicated across cultures (`umbracoRelation` has no culture column).
   The mentioning page is the **parent** — decision 9 has the direction trap. A duplicate pair self-heals: keep
