@@ -460,6 +460,14 @@ in the same commit.
   changes nothing about the keywords does not add a log line.
 - The dirty flag is cleared *before* the build reads the stores, not after. Cleared after, an `Invalidate()`
   landing mid-build was wiped out and the change it announced waited for the next unrelated one.
+- That ordering has a cost, paid by `_building`. With dirty already cleared, `Current`'s lock-free fast path saw
+  a clean registry mid-build and handed back the *old* snapshot without waiting. Seen on the Clean site: after
+  `PUT /mapping`, `GET /scan` started the rebuild and a `GET /keywords` a few milliseconds later showed the new
+  keyword as unresolved while the scan reported it linking. A scan starting during a render-queued rebuild was
+  exposed the same way. `_building` is set under the lock before dirty is cleared, cleared in a `finally` after
+  the snapshot is swapped, and the fast path needs both flags clear, so a mid-build caller falls through to the
+  lock and gets the new build. Read order matters: dirty, then building, then the snapshot. `Latest` does not
+  look at `_building`, so renders still never wait.
 - **Renders never build and never wait.** The renderer reads `Latest` (internal `IKeywordSnapshotSource`), which
   returns whatever is built, or the empty snapshot before the first build, and when stale queues one rebuild on
   its own thread. Everything else reads `Current`, which waits for the lock and returns a real build. The renders

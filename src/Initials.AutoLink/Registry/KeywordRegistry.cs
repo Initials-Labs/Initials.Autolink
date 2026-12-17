@@ -28,6 +28,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry, IKeywordSnapshotSource
     private readonly Lock _lock = new();
     private volatile KeywordSnapshot? _snapshot;
     private volatile bool _dirty = true;
+    private volatile bool _building;
     private long _retryAfterTicks;
     private int _backgroundRebuildQueued;
 
@@ -48,8 +49,7 @@ internal sealed class KeywordRegistry : IKeywordRegistry, IKeywordSnapshotSource
     {
         get
         {
-            KeywordSnapshot? current = _snapshot;
-            if (!_dirty && current is not null)
+            if (!_dirty && !_building && _snapshot is { } current)
             {
                 return current;
             }
@@ -94,27 +94,36 @@ internal sealed class KeywordRegistry : IKeywordRegistry, IKeywordSnapshotSource
             return _snapshot ?? KeywordSnapshot.Empty;
         }
 
+        _building = true;
         _dirty = false;
-        KeywordSnapshot? rebuilt = Build();
 
-        if (rebuilt is null)
+        try
         {
-            _dirty = true;
-            Volatile.Write(ref _retryAfterTicks, (_time.GetUtcNow() + RetryDelay).UtcTicks);
-            return _snapshot ?? KeywordSnapshot.Empty;
-        }
+            KeywordSnapshot? rebuilt = Build();
 
-        if (!string.Equals(_snapshot?.Stamp, rebuilt.Stamp, StringComparison.Ordinal))
+            if (rebuilt is null)
+            {
+                _dirty = true;
+                Volatile.Write(ref _retryAfterTicks, (_time.GetUtcNow() + RetryDelay).UtcTicks);
+                return _snapshot ?? KeywordSnapshot.Empty;
+            }
+
+            if (!string.Equals(_snapshot?.Stamp, rebuilt.Stamp, StringComparison.Ordinal))
+            {
+                _logger.LogInformation(
+                    "Auto-link keyword registry rebuilt: {Cultures} culture set(s), {Count} keyword(s), stamp {Stamp}.",
+                    rebuilt.Cultures.Count,
+                    rebuilt.Cultures.Values.Sum(c => c.Targets.Count),
+                    rebuilt.Stamp);
+            }
+
+            _snapshot = rebuilt;
+            return rebuilt;
+        }
+        finally
         {
-            _logger.LogInformation(
-                "Auto-link keyword registry rebuilt: {Cultures} culture set(s), {Count} keyword(s), stamp {Stamp}.",
-                rebuilt.Cultures.Count,
-                rebuilt.Cultures.Values.Sum(c => c.Targets.Count),
-                rebuilt.Stamp);
+            _building = false;
         }
-
-        _snapshot = rebuilt;
-        return rebuilt;
     }
 
     private bool InRetryDelay() => _time.GetUtcNow().UtcTicks < Volatile.Read(ref _retryAfterTicks);
