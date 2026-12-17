@@ -15,7 +15,7 @@ public interface IAutoLinkRelationWriter
 {
     /// <summary>
     /// Reconciles the stored relations against a scan, adding the ones that are missing and removing the ones that
-    /// no longer hold. Returns what changed.
+    /// no longer hold. Returns what changed. Safe to call concurrently: calls run one at a time.
     /// </summary>
     AutoLinkRelationChanges Reconcile(AutoLinkScanReport report);
 
@@ -46,6 +46,7 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
     private readonly IRelationService _relationService;
     private readonly IIdKeyMap _idKeyMap;
     private readonly ILogger<AutoLinkRelationWriter> _logger;
+    private readonly Lock _reconcileLock = new();
 
     public AutoLinkRelationWriter(
         IRelationService relationService,
@@ -59,6 +60,14 @@ internal sealed class AutoLinkRelationWriter : IAutoLinkRelationWriter
 
     /// <inheritdoc />
     public AutoLinkRelationChanges Reconcile(AutoLinkScanReport report)
+    {
+        lock (_reconcileLock)
+        {
+            return ReconcileOnce(report);
+        }
+    }
+
+    private AutoLinkRelationChanges ReconcileOnce(AutoLinkScanReport report)
     {
         if (report.Stamp == KeywordSnapshot.UnbuiltStamp)
         {

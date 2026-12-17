@@ -20,7 +20,7 @@ internal sealed class KeywordMappingDto
     public int Id { get; set; }
 
     [Column("keywordKey")]
-    [Length(255)]
+    [Length(ColumnLength.Keyword)]
     [Index(IndexTypes.UniqueNonClustered, Name = IndexName, ForColumns = "keywordKey,culture")]
     public string KeywordKey { get; set; } = string.Empty;
 
@@ -29,11 +29,11 @@ internal sealed class KeywordMappingDto
     /// each language, so the culture is part of the row's identity.
     /// </summary>
     [Column("culture")]
-    [Length(20)]
+    [Length(ColumnLength.Culture)]
     public string Culture { get; set; } = string.Empty;
 
     [Column("keyword")]
-    [Length(255)]
+    [Length(ColumnLength.Keyword)]
     public string Keyword { get; set; } = string.Empty;
 
     /// <summary>
@@ -50,13 +50,13 @@ internal sealed class KeywordMappingDto
     /// </summary>
     [Column("externalUrl")]
     [NullSetting(NullSetting = NullSettings.Null)]
-    [Length(2048)]
+    [Length(ColumnLength.ExternalUrl)]
     public string? ExternalUrl { get; set; }
 
     /// <summary>Label for an external link, used as the anchor title. Defaults to the host.</summary>
     [Column("label")]
     [NullSetting(NullSetting = NullSettings.Null)]
-    [Length(255)]
+    [Length(ColumnLength.Label)]
     public string? Label { get; set; }
 
     /// <summary>Overrides the configured rel default for this link. Null follows the configuration.</summary>
@@ -73,6 +73,6 @@ internal sealed class KeywordMappingDto
 
     [Column("updatedBy")]
     [NullSetting(NullSetting = NullSettings.Null)]
-    [Length(255)]
+    [Length(ColumnLength.UserName)]
     public string? UpdatedBy { get; set; }
 }

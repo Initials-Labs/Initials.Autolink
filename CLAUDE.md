@@ -449,7 +449,12 @@ in the same commit.
 - `KeywordMatcher` is its own type so longest-first and the boundary rule are tested directly, and so the registry
   and the tests cannot disagree about what is matchable. The boundary is a lookaround pair, not `\b`: the first
   version only applied `\b` where the keyword started or ended in a word character, which let `.NET` match inside
-  `ASP.NET`. Suppressed keywords stay in the automaton
+  `ASP.NET` (and `\b` everywhere would stop `C#` ever matching). The pair wraps the whole alternation **once**,
+  `(?<!\w)(?:a|b|…)(?!\w)`, not each keyword. Per-keyword lookarounds stop .NET from optimizing the list
+  and redo the checks for every keyword at every position. Measured on .NET 10 against 7 KB of text with no match:
+  0.64 vs 0.21 ms at 10 keywords, 6.6 vs 0.66 ms at 50, 53 vs 3.8 ms at 300, and a 300-keyword build drops from
+  31 to 1.7 ms. Matches are identical: when the longer keyword fails its end check, backtracking tries the shorter
+  one, so `Claude AIs` still gives `Claude`. A test pins this against the old per-keyword pattern. Suppressed keywords stay in the automaton
   and reserve their span (decision 5); an unresolved keyword is absent and reserves nothing.
 - "First occurrence per page" state (`AutoLinkRequestState`) also tallies skip *reports* separately per reason,
   capped, so five mentions produce one row per reason instead of five identical ones.
@@ -542,6 +547,13 @@ in the same commit.
   The mentioning page is the **parent** — decision 9 has the direction trap. A duplicate pair self-heals: keep
   the first, the rest fall into the removal set. A missing relation type logs and skips — the scan report is
   still correct, it just is not recorded. External targets have no node, so no relation.
+- Scans run one at a time (a semaphore in the singleton scanner) and so do reconciles (a lock in the writer).
+  Overlapping scans each walked the whole site, and overlapping reconciles both read the relations before either
+  wrote, so both related the same pair. A caller waiting its turn still honours its cancellation token. Scans are
+  serialized, not shared: a shared scan would run on the first caller's request context and outlive it if that
+  caller cancelled, the same trap the registry's background build avoids. A double-click therefore costs two
+  sequential walks. `RemoveFor` deliberately does **not** take the lock: it runs inside the delete's transaction,
+  and a reconcile holding the lock while it waits on that same database would deadlock it.
 - The delete/trash warning handler covers the one case with no relation behind it: a keyword pointing at a page
   nothing mentions yet. It warns, never cancels. The `ContentDeleted` cleanup is a backstop that normally finds
   nothing — Umbraco clears a node's relations during the delete (verified 17.6.1 on SQLite: no `ON DELETE
@@ -584,7 +596,10 @@ in the same commit.
 - The keywords endpoint resolves rows against the registry snapshot so the screen cannot disagree with the
   renderer; unresolved rows are returned and marked, because they are the thing needing attention. External URLs
   are validated at save *and* at registry build (decision 7): the first editor-typed string in an href is an XSS
-  boundary. Keyword max length matches the column so an over-long keyword is a 400, not a database error.
+  boundary. Every stored string is checked against its column (`ColumnLength`, which the DTOs use too), so an
+  over-long value is a 400, not a database error. **SQLite ignores column widths**, so the Clean site never showed
+  the gap; SQL Server rejects the insert and the request 500s. The author name is cut to fit rather than refused.
+  A culture must be empty or one of the site's languages: a typo used to save a row that never applied anywhere.
 - The scan endpoint treats relation reconciliation as bookkeeping: its failure must not turn a good scan into a
   failed request. A separate `POST /relations` endpoint existed for a scheduled job nobody wrote; it was removed
   rather than carried. Mutation endpoints are idempotent. Swagger config: 17.6.1 ships Microsoft.OpenApi 2.x, where

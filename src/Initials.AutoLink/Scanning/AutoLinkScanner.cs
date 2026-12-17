@@ -22,6 +22,10 @@ namespace Initials.AutoLink.Scanning;
 /// </summary>
 public interface IAutoLinkScanner
 {
+    /// <summary>
+    /// Walks every published page and reports what the linker would do on it. One scan runs at a time: a call
+    /// made while another is running waits for it to finish, and can be cancelled while it waits.
+    /// </summary>
     Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default);
 }
 
@@ -50,6 +54,7 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
     private readonly IVariationContextAccessor _variationContextAccessor;
     private readonly IOptionsMonitor<AutoLinkOptions> _options;
     private readonly ILogger<AutoLinkScanner> _logger;
+    private readonly SemaphoreSlim _gate = new(1, 1);
 
     public AutoLinkScanner(
         IServiceScopeFactory scopeFactory,
@@ -69,6 +74,20 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
 
     /// <inheritdoc />
     public async Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+
+        try
+        {
+            return await ScanOnceAsync(cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<AutoLinkScanReport> ScanOnceAsync(CancellationToken cancellationToken)
     {
         AutoLinkOptions options = _options.CurrentValue;
         KeywordSnapshot snapshot = _registry.Current;
