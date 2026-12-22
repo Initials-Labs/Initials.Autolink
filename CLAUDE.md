@@ -558,6 +558,15 @@ in the same commit.
   caller cancelled, the same trap the registry's background build avoids. A double-click therefore costs two
   sequential walks. `RemoveFor` deliberately does **not** take the lock: it runs inside the delete's transaction,
   and a reconcile holding the lock while it waits on that same database would deadlock it.
+- **The scanner reconciles, inside its own gate, not the controller after it.** A scan and its reconcile are one
+  ordered unit. With the controller reconciling after the gate was released, a site scan could finish, a page scan
+  could run and reconcile, and then the site scan's older report reconciled last and put back the relation the page
+  scan had just removed: a delete warning that lied until the next scan. The writer's lock serialized the two but
+  could not order them. A test forces that interleaving through the controller and fails on the old shape with
+  `["pages", "site"]`. Holding the gate through the reconcile costs nothing new (the writer already serialized), a
+  waiting call still honours its token, and a reconcile that throws is logged inside the scanner so the report is
+  still returned. Ordering the reports by sequence in the writer would also have worked, but it needs per-page
+  state in a singleton to stop an older full report undoing a newer partial one: more to get wrong than one gate.
 - The delete/trash warning handler covers the one case with no relation behind it: a keyword pointing at a page
   nothing mentions yet. It warns, never cancels. The `ContentDeleted` cleanup is a backstop that normally finds
   nothing — Umbraco clears a node's relations during the delete (verified 17.6.1 on SQLite: no `ON DELETE
@@ -604,8 +613,8 @@ in the same commit.
   over-long value is a 400, not a database error. **SQLite ignores column widths**, so the Clean site never showed
   the gap; SQL Server rejects the insert and the request 500s. The author name is cut to fit rather than refused.
   A culture must be empty or one of the site's languages: a typo used to save a row that never applied anywhere.
-- The scan endpoint treats relation reconciliation as bookkeeping: its failure must not turn a good scan into a
-  failed request. A separate `POST /relations` endpoint existed for a scheduled job nobody wrote; it was removed
+- The scan treats relation reconciliation as bookkeeping: its failure must not turn a good scan into a
+  failed request, so the scanner logs it and still returns the report. A separate `POST /relations` endpoint existed for a scheduled job nobody wrote; it was removed
   rather than carried. Mutation endpoints are idempotent. Swagger config: 17.6.1 ships Microsoft.OpenApi 2.x, where
   `OpenApiInfo` is no longer under `.Models`.
 - Skip reasons are stable codes, not sentences, so the screen can phrase and count them; every one used to be a
@@ -680,6 +689,16 @@ in the same commit.
   - **A failed rescan marks the report stale, not the screen broken.** Mention actions stay disabled and the
     totals line says to refresh; Refresh (`#load`) is the only thing that clears it, because it is the only
     thing that rebuilds the whole report.
+  - **`#request` never throws.** A dropped connection, a token refresh that fails or an unparseable body comes
+    back as `{ error }` with a localized message, like any failed status. It used to throw, and `#drainScans`
+    rejected before resetting `#scanning`, so every later `#rescan` got the same rejected promise through `??=`:
+    mention buttons stayed disabled for good and Refresh never scanned again. `#act` left `_busy` set the same
+    way, which `#reportHeld` reads. The resets now sit in `finally` blocks anyway (`#drainScans`, `#act`,
+    `#load`), and the drain's `finally` belongs to the same function as its loop: with an `await` between the
+    loop ending and the reset, a rescan queued in that gap would wait on a drain that had already finished.
+  - **A mutation that lost its connection marks the report stale too.** The request may have reached the server
+    before the connection dropped, so the screen cannot know whether the suppression exists. A 400 is different:
+    nothing changed, so nothing is held.
 - The `?v=` cache-busters are the only thing getting a consumer's browser off a cached dashboard: the backoffice
   pins modules to their URL hard enough that even a hard reload can serve stale JS. When iterating locally, tick
   "Disable cache" in DevTools.

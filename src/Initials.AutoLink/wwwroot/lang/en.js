@@ -82,6 +82,8 @@ export default {
 		notAuthorised: (status) =>
 			`Not authorised (${status}). Your user group needs access to the Autolink section.`,
 		requestFailed: (status) => `The request failed (${status}).`,
+		connectionFailed: 'The server could not be reached. Check the connection, then refresh.',
+		checkFailed: 'The pages could not be checked again. Refresh to try again.',
 
 		nowLinksTo: (keyword, target) => `“${keyword}” now links to ${target}.`,
 		keywordRemoved: (keyword) => `“${keyword}” has been removed.`,

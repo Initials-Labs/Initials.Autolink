@@ -69,20 +69,26 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 	}
 
 	async #request(method, path, body) {
-		const token = await this.#auth?.getLatestToken();
+		let response;
 
-		const response = await fetch(`${API}${path}`, {
-			method,
-			headers: {
-				Authorization: `Bearer ${token ?? ''}`,
-				...(body ? { 'Content-Type': 'application/json' } : {}),
-			},
-			body: body ? JSON.stringify(body) : undefined,
-		});
+		try {
+			const token = await this.#auth?.getLatestToken();
 
-		if (response.ok) {
-			const text = await response.text();
-			return { data: text ? JSON.parse(text) : null, error: null };
+			response = await fetch(`${API}${path}`, {
+				method,
+				headers: {
+					Authorization: `Bearer ${token ?? ''}`,
+					...(body ? { 'Content-Type': 'application/json' } : {}),
+				},
+				body: body ? JSON.stringify(body) : undefined,
+			});
+
+			if (response.ok) {
+				const text = await response.text();
+				return { data: text ? JSON.parse(text) : null, error: null };
+			}
+		} catch {
+			return { data: null, error: this.localize.term('initialsAutoLink_connectionFailed'), unreachable: true };
 		}
 
 		if (response.status === 401 || response.status === 403) {
@@ -107,10 +113,12 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 		this._error = null;
 		this._stale = false;
 
-		await this.#loadKeywords();
-		await this.#rescan({ full: true });
-
-		this._loading = false;
+		try {
+			await this.#loadKeywords();
+			await this.#rescan({ full: true });
+		} finally {
+			this._loading = false;
+		}
 	}
 
 	#rescan(job) {
@@ -129,37 +137,45 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 	}
 
 	async #drainScans() {
-		while (this.#pendingScan) {
-			const job = this.#pendingScan;
-			this.#pendingScan = null;
+		try {
+			while (this.#pendingScan) {
+				const job = this.#pendingScan;
+				this.#pendingScan = null;
 
-			const result = job.full
-				? await this.#request('GET', '/scan')
-				: await this.#request('POST', '/scan/pages', { pageKeys: [...job.keys] });
+				const result = job.full
+					? await this.#request('GET', '/scan')
+					: await this.#request('POST', '/scan/pages', { pageKeys: [...job.keys] });
 
-			if (this.#pendingScan?.full) continue;
+				if (this.#pendingScan?.full) continue;
 
-			if (result.error) {
-				if (this._loading || !this._report) {
-					this._error = result.error;
-				} else {
-					this._stale = true;
-					this.#notify('danger', result.error);
+				if (result.error) {
+					this.#scanFailed(result.error);
+					continue;
 				}
 
-				continue;
+				if (job.full) {
+					this._report = result.data;
+					this._stale = false;
+				} else {
+					this._report = this.#merge(this._report, result.data);
+				}
 			}
-
-			if (job.full) {
-				this._report = result.data;
-				this._stale = false;
-			} else {
-				this._report = this.#merge(this._report, result.data);
-			}
+		} catch {
+			this.#pendingScan = null;
+			this.#scanFailed(this.localize.term('initialsAutoLink_checkFailed'));
+		} finally {
+			this.#scanning = null;
+			this._checking = false;
 		}
+	}
 
-		this.#scanning = null;
-		this._checking = false;
+	#scanFailed(error) {
+		if (this._loading || !this._report) {
+			this._error = error;
+		} else {
+			this._stale = true;
+			this.#notify('danger', error);
+		}
 	}
 
 	#merge(report, partial) {
@@ -325,10 +341,17 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 
 	async #act(busyKey, method, path, body, message) {
 		this._busy = busyKey;
-		const { error } = await this.#request(method, path, body);
-		this._busy = null;
+		let error;
+		let unreachable;
+
+		try {
+			({ error, unreachable } = await this.#request(method, path, body));
+		} finally {
+			this._busy = null;
+		}
 
 		if (error) {
+			if (unreachable) this._stale = true;
 			this.#notify('danger', error);
 			return false;
 		}

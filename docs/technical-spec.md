@@ -466,8 +466,10 @@ corrected.
 Guid to int goes through `IIdKeyMap.GetIdForKey`, memoised per reconcile since the same pages recur
 across cultures.
 
-Triggered from `GET /scan`, which the dashboard calls on load and after a keyword changes, and from
-`POST /scan/pages` after a suppression changes, scoped to the pages it rescanned. A read
+Triggered by the scan itself, behind `GET /scan` (which the dashboard calls on load and after a keyword
+changes) and `POST /scan/pages` (after a suppression changes, scoped to the pages it rescanned). The
+scanner reconciles before releasing its gate, so reports are reconciled in the order the scans ran and
+an older site scan cannot undo a newer page scan. A read
 with a write behind it is not lovely; the trade is that the scan is the only thing that knows the
 answer and already walks every published page, and stale relations mean a delete warning that lies.
 
@@ -589,7 +591,8 @@ culture to be empty or one of the site's languages. Each failure is a 400 with a
 database error. SQLite ignores column widths, so only SQL Server ever showed that as a 500.
 
 `GET /scan` and `POST /scan/pages` share one gate: one scan at a time, whole-site or not. A second
-request waits its turn, and can be cancelled while it waits. Reconciling relations is serialized too.
+request waits its turn, and can be cancelled while it waits. Each scan reconciles its relations before
+the gate opens for the next one, so a scan and its reconcile are one ordered unit.
 
 `POST /scan/pages` is a POST because switching a keyword off everywhere can name every page that
 mentions it, which outgrows a query string. Its report carries `scope`, the pages it covered, and

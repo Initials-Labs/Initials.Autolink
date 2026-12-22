@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Initials.AutoLink.Linking;
 using Initials.AutoLink.Models;
 using Initials.AutoLink.Registry;
+using Initials.AutoLink.Relations;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Models.Blocks;
@@ -23,14 +24,17 @@ namespace Initials.AutoLink.Scanning;
 public interface IAutoLinkScanner
 {
     /// <summary>
-    /// Walks every published page and reports what the linker would do on it. One scan runs at a time: a call
-    /// made while another is running waits for it to finish, and can be cancelled while it waits.
+    /// Walks every published page, reports what the linker would do on it, and brings the stored auto-link relations
+    /// in line with that report. One scan runs at a time, its relations included: a call made while another is running
+    /// waits for it to finish, and can be cancelled while it waits. A failure to update the relations is logged and
+    /// the report is still returned.
     /// </summary>
     Task<AutoLinkScanReport> ScanAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reports what the linker would do on the given pages only, in every culture they are published in. Pages that
-    /// are not published are left out. Shares the one-at-a-time rule with <see cref="ScanAsync"/>.
+    /// are not published are left out. Only the relations from those pages are updated. Shares the one-at-a-time rule
+    /// with <see cref="ScanAsync"/>.
     /// </summary>
     Task<AutoLinkScanReport> ScanPagesAsync(
         IReadOnlyCollection<Guid> pageKeys,
@@ -59,6 +63,7 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IKeywordRegistry _registry;
     private readonly IAutoLinker _linker;
+    private readonly IAutoLinkRelationWriter _relations;
     private readonly IVariationContextAccessor _variationContextAccessor;
     private readonly IOptionsMonitor<AutoLinkOptions> _options;
     private readonly ILogger<AutoLinkScanner> _logger;
@@ -68,6 +73,7 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
         IServiceScopeFactory scopeFactory,
         IKeywordRegistry registry,
         IAutoLinker linker,
+        IAutoLinkRelationWriter relations,
         IVariationContextAccessor variationContextAccessor,
         IOptionsMonitor<AutoLinkOptions> options,
         ILogger<AutoLinkScanner> logger)
@@ -75,6 +81,7 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
         _scopeFactory = scopeFactory;
         _registry = registry;
         _linker = linker;
+        _relations = relations;
         _variationContextAccessor = variationContextAccessor;
         _options = options;
         _logger = logger;
@@ -98,12 +105,27 @@ internal sealed class AutoLinkScanner : IAutoLinkScanner
 
         try
         {
-            AutoLinkScanReport report = await ScanOnceAsync(pageKeys, cancellationToken);
-            return report with { Scope = pageKeys };
+            AutoLinkScanReport report = await ScanOnceAsync(pageKeys, cancellationToken) with { Scope = pageKeys };
+
+            Reconcile(report);
+
+            return report;
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private void Reconcile(AutoLinkScanReport report)
+    {
+        try
+        {
+            _relations.Reconcile(report);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The scan succeeded but the auto-link relations could not be reconciled.");
         }
     }
 

@@ -14,7 +14,10 @@ using Initials.AutoLink.Scanning;
 using Umbraco.Cms.Core;
 using Umbraco.Cms.Core.Models;
 using Umbraco.Cms.Core.Models.PublishedContent;
+using Umbraco.Cms.Core.PublishedCache;
+using Umbraco.Cms.Core.Routing;
 using Umbraco.Cms.Core.Services;
+using Umbraco.Cms.Core.Web;
 
 namespace Initials.AutoLink.Tests;
 
@@ -93,7 +96,7 @@ public class ConcurrencyTests
     }
 
     [Fact]
-    public async Task A_page_scan_reconciles_the_scoped_report_it_returns()
+    public async Task A_page_scan_returns_the_report_for_the_pages_it_was_given()
     {
         Guid page = Guid.NewGuid();
         var report = new AutoLinkScanReport("test", 1, 0, [], []) { Scope = [page] };
@@ -101,9 +104,7 @@ public class ConcurrencyTests
         var scanner = Substitute.For<IAutoLinkScanner>();
         scanner.ScanPagesAsync(Arg.Any<IReadOnlyCollection<Guid>>(), Arg.Any<CancellationToken>()).Returns(report);
 
-        var relations = Substitute.For<IAutoLinkRelationWriter>();
-        AutoLinkReportController controller = ReportController(
-            Substitute.For<IKeywordSuppressionStore>(), scanner, relations);
+        AutoLinkReportController controller = ReportController(Substitute.For<IKeywordSuppressionStore>(), scanner);
 
         IActionResult result = await controller.ScanPages(
             new ScanPagesRequestModel { PageKeys = [page] }, CancellationToken.None);
@@ -112,7 +113,70 @@ public class ConcurrencyTests
         await scanner.Received(1).ScanPagesAsync(
             Arg.Is<IReadOnlyCollection<Guid>>(keys => keys.SequenceEqual(new[] { page })),
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_scan_reconciles_the_scoped_report_it_returns()
+    {
+        Guid page = Guid.NewGuid();
+        var relations = Substitute.For<IAutoLinkRelationWriter>();
+        AutoLinkScanner scanner = WorkingScanner(relations);
+
+        AutoLinkScanReport report = await scanner.ScanPagesAsync([page, page]);
+
+        Assert.Equal([page], report.Scope);
         relations.Received(1).Reconcile(report);
+    }
+
+    [Fact]
+    public async Task A_reconcile_that_fails_still_returns_the_scan_report()
+    {
+        var relations = Substitute.For<IAutoLinkRelationWriter>();
+        relations.Reconcile(Arg.Any<AutoLinkScanReport>()).Returns(_ => throw new InvalidOperationException("down"));
+        AutoLinkScanner scanner = WorkingScanner(relations);
+
+        AutoLinkScanReport report = await scanner.ScanAsync();
+
+        Assert.Null(report.Scope);
+    }
+
+    [Fact]
+    public async Task An_older_site_scan_never_reconciles_after_a_newer_page_scan()
+    {
+        var order = new List<string>();
+        using var siteReconciling = new ManualResetEventSlim();
+        using var pagesReconciled = new ManualResetEventSlim();
+
+        var relations = Substitute.For<IAutoLinkRelationWriter>();
+        relations.Reconcile(Arg.Any<AutoLinkScanReport>()).Returns(call =>
+        {
+            if (call.Arg<AutoLinkScanReport>().Scope is null)
+            {
+                siteReconciling.Set();
+                pagesReconciled.Wait(TimeSpan.FromMilliseconds(500));
+                lock (order) order.Add("site");
+            }
+            else
+            {
+                lock (order) order.Add("pages");
+                pagesReconciled.Set();
+            }
+
+            return default;
+        });
+
+        AutoLinkReportController controller = ReportController(
+            Substitute.For<IKeywordSuppressionStore>(), WorkingScanner(relations));
+
+        Task site = Task.Run(() => controller.Scan(CancellationToken.None));
+        Assert.True(siteReconciling.Wait(Patience));
+
+        Task pages = Task.Run(() => controller.ScanPages(
+            new ScanPagesRequestModel { PageKeys = [Guid.NewGuid()] }, CancellationToken.None));
+
+        await Task.WhenAll(site, pages);
+
+        Assert.Equal(["site", "pages"], order);
     }
 
     [Fact]
@@ -266,14 +330,11 @@ public class ConcurrencyTests
 
     private static AutoLinkReportController ReportController(
         IKeywordSuppressionStore store,
-        IAutoLinkScanner? scanner = null,
-        IAutoLinkRelationWriter? relations = null) =>
+        IAutoLinkScanner? scanner = null) =>
         new(
             scanner ?? Substitute.For<IAutoLinkScanner>(),
             store,
-            relations ?? Substitute.For<IAutoLinkRelationWriter>(),
-            KeywordMappingControllerTests.Languages("en-GB"),
-            NullLogger<AutoLinkReportController>.Instance)
+            KeywordMappingControllerTests.Languages("en-GB"))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
         };
@@ -282,15 +343,49 @@ public class ConcurrencyTests
     /// A scanner whose walk fails straight after reading the registry, because the scope provides nothing. That is
     /// enough to see how many scans reach the registry at once.
     /// </summary>
-    private static AutoLinkScanner Scanner(IKeywordRegistry registry)
+    private static AutoLinkScanner Scanner(IKeywordRegistry registry) =>
+        Scanner(registry, new ServiceCollection(), Substitute.For<IAutoLinkRelationWriter>());
+
+    /// <summary>
+    /// A scanner whose walk succeeds and finds nothing, because the published cache it is handed is absent.
+    /// </summary>
+    private static AutoLinkScanner WorkingScanner(IAutoLinkRelationWriter relations)
+    {
+        var registry = Substitute.For<IKeywordRegistry>();
+        registry.Current.Returns(KeywordSnapshot.Empty);
+
+        var context = Substitute.For<IUmbracoContext>();
+        context.Content.Returns((IPublishedContentCache?)null);
+
+        var contextFactory = Substitute.For<IUmbracoContextFactory>();
+        contextFactory.EnsureUmbracoContext()
+            .Returns(_ => new UmbracoContextReference(context, false, Substitute.For<IUmbracoContextAccessor>()));
+
+        var languages = Substitute.For<ILanguageService>();
+        languages.GetAllAsync().Returns(Task.FromResult<IEnumerable<ILanguage>>([]));
+
+        var services = new ServiceCollection();
+        services.AddSingleton(contextFactory);
+        services.AddSingleton(Substitute.For<IContentService>());
+        services.AddSingleton(languages);
+        services.AddSingleton(Substitute.For<IPublishedUrlProvider>());
+
+        return Scanner(registry, services, relations);
+    }
+
+    private static AutoLinkScanner Scanner(
+        IKeywordRegistry registry,
+        IServiceCollection services,
+        IAutoLinkRelationWriter relations)
     {
         var options = Substitute.For<IOptionsMonitor<AutoLinkOptions>>();
         options.CurrentValue.Returns(new AutoLinkOptions());
 
         return new AutoLinkScanner(
-            new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             registry,
             TestLinker.Create(CultureKeywordSet.Empty),
+            relations,
             Substitute.For<IVariationContextAccessor>(),
             options,
             NullLogger<AutoLinkScanner>.Instance);
