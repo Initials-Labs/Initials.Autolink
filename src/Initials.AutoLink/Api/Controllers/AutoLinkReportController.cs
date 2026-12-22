@@ -6,6 +6,7 @@ using Initials.AutoLink.Caching;
 using Initials.AutoLink.Persistence;
 using Initials.AutoLink.Relations;
 using Initials.AutoLink.Scanning;
+using Umbraco.Cms.Core.Services;
 
 namespace Initials.AutoLink.Api.Controllers;
 
@@ -17,17 +18,20 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
     private readonly IAutoLinkScanner _scanner;
     private readonly IKeywordSuppressionStore _suppressions;
     private readonly IAutoLinkRelationWriter _relations;
+    private readonly ILanguageService _languages;
     private readonly ILogger<AutoLinkReportController> _logger;
 
     public AutoLinkReportController(
         IAutoLinkScanner scanner,
         IKeywordSuppressionStore suppressions,
         IAutoLinkRelationWriter relations,
+        ILanguageService languages,
         ILogger<AutoLinkReportController> logger)
     {
         _scanner = scanner;
         _suppressions = suppressions;
         _relations = relations;
+        _languages = languages;
         _logger = logger;
     }
 
@@ -65,14 +69,20 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
     [HttpPut("suppression")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public IActionResult Suppress(SaveKeywordSuppressionRequestModel model)
+    public async Task<IActionResult> Suppress(SaveKeywordSuppressionRequestModel model)
     {
-        if (string.IsNullOrWhiteSpace(model.Keyword))
+        if (RequestValidation.KeywordProblem(model.Keyword, "A suppression needs a keyword.") is { } keywordProblem)
         {
-            return BadRequest("A suppression needs a keyword.");
+            return BadRequest(keywordProblem);
         }
 
-        _suppressions.Suppress(model.Keyword, model.PageKey, User.Identity?.Name, model.Culture ?? string.Empty);
+        if (await RequestValidation.CultureProblemAsync(_languages, model.Culture) is { } cultureProblem)
+        {
+            return BadRequest(cultureProblem);
+        }
+
+        _suppressions.Suppress(
+            model.Keyword, model.PageKey, RequestValidation.Author(User), model.Culture ?? string.Empty);
 
         return Ok();
     }

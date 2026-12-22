@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Initials.AutoLink.Models;
 using Initials.AutoLink.Persistence;
 using Initials.AutoLink.Registry;
@@ -98,6 +99,43 @@ public class RegistryRulesTests
     public void A_keyword_is_not_matched_inside_a_word_on_either_side(string keyword, string text, bool expected)
     {
         Assert.Equal(expected, KeywordMatcher.Build([keyword]).IsMatch(text));
+    }
+
+    [Theory]
+    [InlineData("We tested Claude AI today.", "Claude AI")]
+    [InlineData("We tested Claude AIs today.", "Claude")]
+    [InlineData("We tested Claude today.", "Claude")]
+    [InlineData("We tested ClaudeAI today.", null)]
+    public void The_longest_keyword_wins_unless_it_breaks_a_word_boundary(string text, string? expected)
+    {
+        Match match = KeywordMatcher.Build(["Claude", "Claude AI"]).Match(text);
+
+        Assert.Equal(expected, match.Success ? match.Value : null);
+    }
+
+    [Theory]
+    [InlineData("Claude AI, Claude AIs, ClaudeAI and claude ai.")]
+    [InlineData("ASP.NET and .NET and (.NET) and .NETty.")]
+    [InlineData("C#, C#x, F# and C# 12.")]
+    [InlineData("Umbraco Forms, Umbraco, Umbracology and Umbraco Formsy.")]
+    [InlineData("<p>Block Grid in a <a href=\"/block-grid/\">Block Grid</a> post.</p>")]
+    public void Checking_the_boundary_once_matches_exactly_what_a_boundary_per_keyword_did(string text)
+    {
+        string[] keywords = ["Claude", "Claude AI", ".NET", "C#", "F#", "Umbraco", "Umbraco Forms", "Block Grid"];
+
+        Regex perKeyword = new(
+            string.Join(
+                '|',
+                keywords
+                    .OrderByDescending(k => k.Length)
+                    .ThenBy(k => k, StringComparer.Ordinal)
+                    .Select(k => $@"(?<!\w){Regex.Escape(k)}(?!\w)")),
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        Assert.Equal(Describe(perKeyword.Matches(text)), Describe(KeywordMatcher.Build(keywords).Matches(text)));
+
+        static string[] Describe(MatchCollection matches) =>
+            matches.Select(m => $"{m.Index}:{m.Value}").ToArray();
     }
 
     private static CultureKeywordSet Set(string keyword, string url) =>

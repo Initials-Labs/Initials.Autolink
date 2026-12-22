@@ -20,17 +20,17 @@ internal sealed class KeywordSuppressionDto
     public int Id { get; set; }
 
     [Column("keywordKey")]
-    [Length(255)]
+    [Length(ColumnLength.Keyword)]
     [Index(IndexTypes.UniqueNonClustered, Name = IndexName, ForColumns = "keywordKey,pageKey,culture")]
     public string KeywordKey { get; set; } = string.Empty;
 
     /// <summary>Culture the suppression applies to, or empty for every culture.</summary>
     [Column("culture")]
-    [Length(20)]
+    [Length(ColumnLength.Culture)]
     public string Culture { get; set; } = string.Empty;
 
     [Column("keyword")]
-    [Length(255)]
+    [Length(ColumnLength.Keyword)]
     public string Keyword { get; set; } = string.Empty;
 
     /// <summary>Page the suppression applies to, or <see cref="Guid.Empty"/> for every page.</summary>
@@ -42,6 +42,6 @@ internal sealed class KeywordSuppressionDto
 
     [Column("createdBy")]
     [NullSetting(NullSetting = NullSettings.Null)]
-    [Length(255)]
+    [Length(ColumnLength.UserName)]
     public string? CreatedBy { get; set; }
 }
