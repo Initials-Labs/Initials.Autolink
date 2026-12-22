@@ -14,13 +14,13 @@
 
   <PropertyGroup Label="Package">
     <PackageId>Initials.AutoLink</PackageId>
-    <Version>1.1.1</Version>
+    <Version>1.2.0-beta001</Version>
     <Authors>Owain Williams</Authors>
     <Company>Owain Williams</Company>
     <Title>Initials.AutoLink for Umbraco</Title>
     <Description>Turns keyword mentions in Umbraco rich text and markdown into links to the corresponding page or external link, at render time, with no editor action required. Stored markup is never modified, so an article picks up a link the day somebody adds the keyword. Keywords live in a backoffice section of their own rather than on your document types, and point at a page or an external URL through Umbraco's Multi URL Picker. Shows which pages carry links and lets individual ones be switched off. Multilingual.</Description>
     <PackageTags>umbraco;umbraco-marketplace;seo;internal-linking;rich-text</PackageTags>
-    <PackageReleaseNotes>Fixes a site hanging for minutes after a restart. Page renders no longer wait for the keyword list to build: the build runs on its own thread, and the first requests after a restart render without auto-links until it finishes. The backoffice screen and the audit scan still wait for a real build, so they never report an empty keyword set or clear the dependency relations. Built and verified against Umbraco 17.6.1 on .NET 10.</PackageReleaseNotes>
+    <PackageReleaseNotes>Faster keyword matching, most noticeable on sites with a lot of keywords. Switching a keyword off or back on now rechecks only the pages it affects instead of the whole site, and the keywords screen recovers when the connection drops. Scans run one at a time and update the page dependencies in order, so the delete warning stays in step with the latest scan. The keywords screen no longer shows old keywords while a rebuild is running. Keywords, link titles, external links and languages are checked before saving, so a bad value gives a clear message instead of a server error. Built and verified against Umbraco 17.6.1 on .NET 10.</PackageReleaseNotes>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RepositoryUrl>https://github.com/Initials-Labs/Autolink</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
