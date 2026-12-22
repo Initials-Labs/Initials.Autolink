@@ -18,7 +18,14 @@ public sealed record AutoLinkScanReport(
     int PagesScanned,
     int PagesSkipped,
     IReadOnlyList<ScannedPage> Pages,
-    IReadOnlyList<SkippedPage> Skipped);
+    IReadOnlyList<SkippedPage> Skipped)
+{
+    /// <summary>
+    /// The pages a partial scan was limited to, or null for a scan of the whole site. A page outside the scope was
+    /// not looked at, so its absence from <see cref="Pages"/> says nothing about it.
+    /// </summary>
+    public IReadOnlyList<Guid>? Scope { get; init; }
+}
 
 /// <summary>
 /// A page the scan could not look at, and why.

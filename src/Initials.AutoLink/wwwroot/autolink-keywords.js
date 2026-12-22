@@ -25,6 +25,8 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 		_loading: { state: true },
 		_error: { state: true },
 		_busy: { state: true },
+		_checking: { state: true },
+		_stale: { state: true },
 		_adding: { state: true },
 		_editing: { state: true },
 		_formKeyword: { state: true },
@@ -36,6 +38,8 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 
 	#notifications;
 	#auth;
+	#pendingScan = null;
+	#scanning = null;
 
 	constructor() {
 		super();
@@ -46,6 +50,8 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 		this._loading = true;
 		this._error = null;
 		this._busy = null;
+		this._checking = false;
+		this._stale = false;
 		this.#resetForm();
 
 		this.consumeContext(UMB_NOTIFICATION_CONTEXT, (context) => {
@@ -63,20 +69,26 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 	}
 
 	async #request(method, path, body) {
-		const token = await this.#auth?.getLatestToken();
+		let response;
 
-		const response = await fetch(`${API}${path}`, {
-			method,
-			headers: {
-				Authorization: `Bearer ${token ?? ''}`,
-				...(body ? { 'Content-Type': 'application/json' } : {}),
-			},
-			body: body ? JSON.stringify(body) : undefined,
-		});
+		try {
+			const token = await this.#auth?.getLatestToken();
 
-		if (response.ok) {
-			const text = await response.text();
-			return { data: text ? JSON.parse(text) : null, error: null };
+			response = await fetch(`${API}${path}`, {
+				method,
+				headers: {
+					Authorization: `Bearer ${token ?? ''}`,
+					...(body ? { 'Content-Type': 'application/json' } : {}),
+				},
+				body: body ? JSON.stringify(body) : undefined,
+			});
+
+			if (response.ok) {
+				const text = await response.text();
+				return { data: text ? JSON.parse(text) : null, error: null };
+			}
+		} catch {
+			return { data: null, error: this.localize.term('initialsAutoLink_connectionFailed'), unreachable: true };
 		}
 
 		if (response.status === 401 || response.status === 403) {
@@ -99,20 +111,112 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 	async #load() {
 		this._loading = true;
 		this._error = null;
+		this._stale = false;
 
-		const [keywords, scan] = await Promise.all([
-			this.#request('GET', '/keywords'),
-			this.#request('GET', '/scan'),
-		]);
-
-		if (keywords.error || scan.error) {
-			this._error = keywords.error ?? scan.error;
+		try {
+			await this.#loadKeywords();
+			await this.#rescan({ full: true });
+		} finally {
 			this._loading = false;
+		}
+	}
+
+	#rescan(job) {
+		if (job.full || this.#pendingScan?.full) {
+			this.#pendingScan = { full: true };
+		} else {
+			const keys = new Set(this.#pendingScan?.keys ?? []);
+			for (const key of job.keys) keys.add(key);
+			this.#pendingScan = { keys };
+		}
+
+		this._checking = true;
+		this.#scanning ??= this.#drainScans();
+
+		return this.#scanning;
+	}
+
+	async #drainScans() {
+		try {
+			while (this.#pendingScan) {
+				const job = this.#pendingScan;
+				this.#pendingScan = null;
+
+				const result = job.full
+					? await this.#request('GET', '/scan')
+					: await this.#request('POST', '/scan/pages', { pageKeys: [...job.keys] });
+
+				if (this.#pendingScan?.full) continue;
+
+				if (result.error) {
+					this.#scanFailed(result.error);
+					continue;
+				}
+
+				if (job.full) {
+					this._report = result.data;
+					this._stale = false;
+				} else {
+					this._report = this.#merge(this._report, result.data);
+				}
+			}
+		} catch {
+			this.#pendingScan = null;
+			this.#scanFailed(this.localize.term('initialsAutoLink_checkFailed'));
+		} finally {
+			this.#scanning = null;
+			this._checking = false;
+		}
+	}
+
+	#scanFailed(error) {
+		if (this._loading || !this._report) {
+			this._error = error;
+		} else {
+			this._stale = true;
+			this.#notify('danger', error);
+		}
+	}
+
+	#merge(report, partial) {
+		const scope = new Set((partial.scope ?? []).map((key) => key.toLowerCase()));
+		const outside = (page) => !scope.has(page.pageKey.toLowerCase());
+		const ordinal = (a, b) => {
+			const x = (a ?? '').toUpperCase();
+			const y = (b ?? '').toUpperCase();
+			return x < y ? -1 : x > y ? 1 : 0;
+		};
+
+		return {
+			...report,
+			pages: [...report.pages.filter(outside), ...partial.pages].sort(
+				(a, b) => ordinal(a.culture, b.culture) || ordinal(a.url, b.url),
+			),
+			skipped: [...(report.skipped ?? []).filter(outside), ...(partial.skipped ?? [])].sort(
+				(a, b) => ordinal(a.culture, b.culture) || ordinal(a.name, b.name),
+			),
+		};
+	}
+
+	#pagesMentioning(keyword) {
+		const wanted = keyword.toLowerCase();
+
+		return new Set(
+			(this._report?.pages ?? [])
+				.filter((page) => page.placements.some((placement) => placement.keyword.toLowerCase() === wanted))
+				.map((page) => page.pageKey),
+		);
+	}
+
+	async #loadKeywords() {
+		const keywords = await this.#request('GET', '/keywords');
+
+		if (keywords.error) {
+			this._error = keywords.error;
 			return;
 		}
 
 		this._overview = keywords.data;
-		this._report = scan.data;
 
 		const cultures = keywords.data.cultures ?? [];
 		if (!cultures.some((c) => c.culture === this._culture)) {
@@ -127,7 +231,6 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 		}
 
 		this._expanded = expanded;
-		this._loading = false;
 	}
 
 	#selected() {
@@ -226,6 +329,10 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 		return placement.skipReason ? 'skipped' : 'linked';
 	}
 
+	#reportHeld() {
+		return this._checking || this._stale || this._busy?.startsWith('off|') || this._busy?.startsWith('on|');
+	}
+
 	#toggle(keyword) {
 		const expanded = new Set(this._expanded);
 		expanded.has(keyword) ? expanded.delete(keyword) : expanded.add(keyword);
@@ -234,17 +341,29 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 
 	async #act(busyKey, method, path, body, message) {
 		this._busy = busyKey;
-		const { error } = await this.#request(method, path, body);
-		this._busy = null;
+		let error;
+		let unreachable;
+
+		try {
+			({ error, unreachable } = await this.#request(method, path, body));
+		} finally {
+			this._busy = null;
+		}
 
 		if (error) {
+			if (unreachable) this._stale = true;
 			this.#notify('danger', error);
 			return false;
 		}
 
 		this.#notify('positive', message);
-		await this.#load();
 		return true;
+	}
+
+	async #keywordsChanged() {
+		this._checking = true;
+		await this.#loadKeywords();
+		this.#rescan({ full: true });
 	}
 
 	#resetForm() {
@@ -349,21 +468,28 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 
 		if (saved) {
 			this.#resetForm();
+			await this.#keywordsChanged();
 		}
 	}
 
-	#removeKeyword(keyword, mappingCulture) {
-		return this.#act(
+	async #removeKeyword(keyword, mappingCulture) {
+		const removed = await this.#act(
 			`remove|${keyword}`,
 			'DELETE',
 			`/mapping?keyword=${encodeURIComponent(keyword)}&culture=${encodeURIComponent(mappingCulture ?? '')}`,
 			null,
 			this.localize.term('initialsAutoLink_keywordRemoved', keyword),
 		);
+
+		if (removed) {
+			await this.#keywordsChanged();
+		}
 	}
 
-	#unlink(keyword, pageKey, name) {
-		return this.#act(
+	async #unlink(keyword, pageKey, name) {
+		const affected = pageKey === EVERYWHERE ? this.#pagesMentioning(keyword) : new Set([pageKey]);
+
+		const done = await this.#act(
 			`off|${keyword}|${pageKey}`,
 			'PUT',
 			'/suppression',
@@ -372,17 +498,28 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 				? this.localize.term('initialsAutoLink_willNotLinkAnywhere', keyword)
 				: this.localize.term('initialsAutoLink_willNotLinkOn', keyword, name),
 		);
+
+		if (done && affected.size > 0) {
+			await this.#rescan({ keys: affected });
+		}
 	}
 
-	#allow(keyword, placement) {
-		return this.#act(
-			`on|${keyword}|${placement.suppressedPageKey}`,
+	async #allow(keyword, placement) {
+		const pageKey = placement.suppressedPageKey;
+		const affected = pageKey === EVERYWHERE ? this.#pagesMentioning(keyword) : new Set([pageKey]);
+
+		const done = await this.#act(
+			`on|${keyword}|${pageKey}`,
 			'DELETE',
-			`/suppression?keyword=${encodeURIComponent(keyword)}&pageKey=${placement.suppressedPageKey}` +
+			`/suppression?keyword=${encodeURIComponent(keyword)}&pageKey=${pageKey}` +
 				`&culture=${encodeURIComponent(placement.suppressedCulture ?? '')}`,
 			null,
 			this.localize.term('initialsAutoLink_canLinkAgain', keyword),
 		);
+
+		if (done && affected.size > 0) {
+			await this.#rescan({ keys: affected });
+		}
 	}
 
 	#notify(colour, message) {
@@ -468,6 +605,12 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 					${this.localize.term('initialsAutoLink_linkingOnPages', linkedPages.size)}
 					&middot;
 					<span class="muted">${this.localize.term('initialsAutoLink_pagesChecked', this._report?.pagesScanned ?? 0)}</span>
+					${this._checking
+						? html`&middot; <span class="muted" role="status">${this.localize.term('initialsAutoLink_rechecking')}</span>`
+						: when(
+								this._stale,
+								() => html`&middot; <span class="warn" role="status">${this.localize.term('initialsAutoLink_reportStale')}</span>`,
+							)}
 				</p>
 			</uui-box>
 		`;
@@ -601,7 +744,7 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 					class="table"
 					role="list"
 					aria-label=${this.localize.term('initialsAutoLink_heading')}
-					aria-busy=${this._loading ? 'true' : 'false'}>
+					aria-busy=${this._loading || this._checking ? 'true' : 'false'}>
 					<div class="head" aria-hidden="true">
 						<span></span>
 						<span>${this.localize.term('initialsAutoLink_columnKeyword')}</span>
@@ -666,7 +809,9 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 
 				<span class="counts">
 					${mentions.length === 0
-						? html`<span class="muted">${this.localize.term('initialsAutoLink_countNone')}</span>`
+						? html`<span class="muted">${this._checking
+								? this.localize.term('initialsAutoLink_countChecking')
+								: this.localize.term('initialsAutoLink_countNone')}</span>`
 						: html`${when(
 									counts.linked,
 									() => html`<span class="good">${this.localize.term('initialsAutoLink_countLinked', counts.linked)}</span>`,
@@ -713,7 +858,7 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 										look="outline"
 										color="danger"
 										label=${this.localize.term('initialsAutoLink_neverLink')}
-										?disabled=${this._busy === `off|${row.keyword}|${EVERYWHERE}`}
+										?disabled=${this.#reportHeld() || this._busy === `off|${row.keyword}|${EVERYWHERE}`}
 										@click=${() => this.#unlink(row.keyword, EVERYWHERE, 'any page')}></uui-button>
 								</div>`,
 							)}`}
@@ -781,6 +926,7 @@ export default class InitialsAutoLinkKeywordsElement extends UmbLitElement {
 	#renderPageLine(row, page, placement) {
 		const state = this.#state(placement);
 		const busy =
+			this.#reportHeld() ||
 			this._busy === `off|${row.keyword}|${page.pageKey}` ||
 			this._busy === `on|${row.keyword}|${placement.suppressedPageKey}`;
 

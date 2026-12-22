@@ -547,6 +547,10 @@ in the same commit.
   The mentioning page is the **parent** — decision 9 has the direction trap. A duplicate pair self-heals: keep
   the first, the rest fall into the removal set. A missing relation type logs and skips — the scan report is
   still correct, it just is not recorded. External targets have no node, so no relation.
+- A partial scan (`ScanPagesAsync`, behind `POST /scan/pages`) is the same walk over a given key list instead of
+  every published key, through the same gate. Its report carries `Scope`, and `Reconcile` reads it from the
+  report rather than taking a second argument, so a partial report can never be reconciled as the whole site.
+  That mistake would delete every relation outside the scope and silence those pages' delete warnings.
 - Scans run one at a time (a semaphore in the singleton scanner) and so do reconciles (a lock in the writer).
   Overlapping scans each walked the whole site, and overlapping reconciles both read the relations before either
   wrote, so both related the same pair. A caller waiting its turn still honours its cancellation token. Scans are
@@ -554,6 +558,15 @@ in the same commit.
   caller cancelled, the same trap the registry's background build avoids. A double-click therefore costs two
   sequential walks. `RemoveFor` deliberately does **not** take the lock: it runs inside the delete's transaction,
   and a reconcile holding the lock while it waits on that same database would deadlock it.
+- **The scanner reconciles, inside its own gate, not the controller after it.** A scan and its reconcile are one
+  ordered unit. With the controller reconciling after the gate was released, a site scan could finish, a page scan
+  could run and reconcile, and then the site scan's older report reconciled last and put back the relation the page
+  scan had just removed: a delete warning that lied until the next scan. The writer's lock serialized the two but
+  could not order them. A test forces that interleaving through the controller and fails on the old shape with
+  `["pages", "site"]`. Holding the gate through the reconcile costs nothing new (the writer already serialized), a
+  waiting call still honours its token, and a reconcile that throws is logged inside the scanner so the report is
+  still returned. Ordering the reports by sequence in the writer would also have worked, but it needs per-page
+  state in a singleton to stop an older full report undoing a newer partial one: more to get wrong than one gate.
 - The delete/trash warning handler covers the one case with no relation behind it: a keyword pointing at a page
   nothing mentions yet. It warns, never cancels. The `ContentDeleted` cleanup is a backstop that normally finds
   nothing — Umbraco clears a node's relations during the delete (verified 17.6.1 on SQLite: no `ON DELETE
@@ -600,8 +613,8 @@ in the same commit.
   over-long value is a 400, not a database error. **SQLite ignores column widths**, so the Clean site never showed
   the gap; SQL Server rejects the insert and the request 500s. The author name is cut to fit rather than refused.
   A culture must be empty or one of the site's languages: a typo used to save a row that never applied anywhere.
-- The scan endpoint treats relation reconciliation as bookkeeping: its failure must not turn a good scan into a
-  failed request. A separate `POST /relations` endpoint existed for a scheduled job nobody wrote; it was removed
+- The scan treats relation reconciliation as bookkeeping: its failure must not turn a good scan into a
+  failed request, so the scanner logs it and still returns the report. A separate `POST /relations` endpoint existed for a scheduled job nobody wrote; it was removed
   rather than carried. Mutation endpoints are idempotent. Swagger config: 17.6.1 ships Microsoft.OpenApi 2.x, where
   `OpenApiInfo` is no longer under `.Models`.
 - Skip reasons are stable codes, not sentences, so the screen can phrase and count them; every one used to be a
@@ -643,6 +656,49 @@ in the same commit.
 - Localization terms that need values are **functions** — the old `%0%` token style renders literally from
   v14 on. `en.js` registers as base `en`, so it resolves for every English variant; a new language is a copy of
   the file plus a `umbraco-package.json` registration.
+- **A mutation never reruns the whole-site scan just to repaint.** Each one used to call `#load()`, so every
+  suppress click cost a walk of all published content plus a relation reconcile, and with scans now one at a
+  time, quick clicks queued behind each other. What each mutation does now, and why:
+  - **Suppress and allow rescan only the pages they can change**, via `POST /scan/pages`: the one page for a
+    page-level row, every page with a placement for that keyword for an everywhere row. The result is merged
+    into `_report` by page key, all cultures of a scoped page replaced. Measured on Clean: 14-27 ms against
+    ~300 ms for the first full scan, and the merged report was byte-identical to a fresh `GET /scan`.
+  - **Patching `_report` locally was rejected because it is not exact.** A suppressed mention spends neither
+    the keyword's allowance nor the page budget, so switching one off can promote a later mention (of the same
+    keyword, or of another one once the page was full) from "limit" to linked, and allowing one can push others
+    out. Some of those mentions were never in the report at all: reasons are capped per keyword, and the
+    preview stops reading text nodes once the page is full. Getting it right meant copying the linker's rules
+    into JS, which is the second code path decision 5 forbids.
+  - **"Pages with a placement for the keyword" is a complete scope for an everywhere row.** The first match of
+    a keyword on a page always produces a placement (linked, or a skip reason, each reported at least once)
+    unless the page filled before reaching it, and in that case nothing before it changes, so it stays full.
+  - **Keyword save and delete still run the full scan, in the background.** A new or repointed keyword can
+    appear on any page, not just ones already in the report. The keyword list (`GET /keywords`, no scan) is
+    awaited and the form closes; the scan then runs while the screen says "checking pages again" and rows with
+    no mentions say "checking" rather than "none". Delete could in principle be scoped like an everywhere
+    suppression, but only while the deleted row was resolved and no all-cultures row takes over: not worth the
+    rules for a rare click.
+  - **`/keywords` is fetched before a scan starts, never alongside one.** `KeywordRegistry.Current` returns the
+    old snapshot without waiting while another request is mid-rebuild (the dirty flag is cleared before the
+    build finishes), so a save followed by both requests at once showed a just-saved keyword as unresolved
+    while the scan reported it linking. Sequencing the dashboard hides it; the registry race is still there.
+  - **One rescan at a time, coalesced.** `#rescan` queues jobs: page sets union, a full scan swallows anything
+    pending, and a result is dropped if a full scan was queued behind it. Three quick keyword saves produced two
+    scans. While anything is pending, every mention action is disabled, because the rows on screen are the
+    thing being replaced and a click would act on a mention that may no longer be there.
+  - **A failed rescan marks the report stale, not the screen broken.** Mention actions stay disabled and the
+    totals line says to refresh; Refresh (`#load`) is the only thing that clears it, because it is the only
+    thing that rebuilds the whole report.
+  - **`#request` never throws.** A dropped connection, a token refresh that fails or an unparseable body comes
+    back as `{ error }` with a localized message, like any failed status. It used to throw, and `#drainScans`
+    rejected before resetting `#scanning`, so every later `#rescan` got the same rejected promise through `??=`:
+    mention buttons stayed disabled for good and Refresh never scanned again. `#act` left `_busy` set the same
+    way, which `#reportHeld` reads. The resets now sit in `finally` blocks anyway (`#drainScans`, `#act`,
+    `#load`), and the drain's `finally` belongs to the same function as its loop: with an `await` between the
+    loop ending and the reset, a rescan queued in that gap would wait on a drain that had already finished.
+  - **A mutation that lost its connection marks the report stale too.** The request may have reached the server
+    before the connection dropped, so the screen cannot know whether the suppression exists. A 400 is different:
+    nothing changed, so nothing is held.
 - The `?v=` cache-busters are the only thing getting a consumer's browser off a cached dashboard: the backoffice
   pins modules to their URL hard enough that even a hard reload can serve stale JS. When iterating locally, tick
   "Disable cache" in DevTools.

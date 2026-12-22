@@ -1,10 +1,8 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
 using Initials.AutoLink.Api.Models;
 using Initials.AutoLink.Caching;
 using Initials.AutoLink.Persistence;
-using Initials.AutoLink.Relations;
 using Initials.AutoLink.Scanning;
 using Umbraco.Cms.Core.Services;
 
@@ -17,29 +15,23 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
 {
     private readonly IAutoLinkScanner _scanner;
     private readonly IKeywordSuppressionStore _suppressions;
-    private readonly IAutoLinkRelationWriter _relations;
     private readonly ILanguageService _languages;
-    private readonly ILogger<AutoLinkReportController> _logger;
 
     public AutoLinkReportController(
         IAutoLinkScanner scanner,
         IKeywordSuppressionStore suppressions,
-        IAutoLinkRelationWriter relations,
-        ILanguageService languages,
-        ILogger<AutoLinkReportController> logger)
+        ILanguageService languages)
     {
         _scanner = scanner;
         _suppressions = suppressions;
-        _relations = relations;
         _languages = languages;
-        _logger = logger;
     }
 
     /// <summary>
     /// Runs the linker across published content in dry-run mode and reports what it would link.
     /// </summary>
     /// <remarks>
-    /// Reconciling the relations here, off the back of a read, is deliberate but worth being honest about. A scan is
+    /// Reconciling the relations as part of the scan, off the back of a read, is deliberate but worth being honest about. A scan is
     /// the only thing that knows which pages carry which links, and it already walks every published page — so the
     /// alternative is either a second walk somewhere else or relations that go stale until somebody remembers to
     /// rebuild them. Stale relations mean a delete warning that lies, which is worse than a GET with a side effect.
@@ -51,14 +43,23 @@ public sealed class AutoLinkReportController : AutoLinkControllerBase
     {
         AutoLinkScanReport report = await _scanner.ScanAsync(cancellationToken);
 
-        try
+        return Ok(report);
+    }
+
+    /// <summary>
+    /// Runs the same dry run over the given pages only, and reconciles only their relations.
+    /// </summary>
+    [HttpPost("scan/pages")]
+    [ProducesResponseType(typeof(AutoLinkScanReport), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ScanPages(ScanPagesRequestModel model, CancellationToken cancellationToken)
+    {
+        if (model.PageKeys is not { Count: > 0 })
         {
-            _relations.Reconcile(report);
+            return BadRequest("Name at least one page to scan.");
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "The scan succeeded but the auto-link relations could not be reconciled.");
-        }
+
+        AutoLinkScanReport report = await _scanner.ScanPagesAsync(model.PageKeys, cancellationToken);
 
         return Ok(report);
     }

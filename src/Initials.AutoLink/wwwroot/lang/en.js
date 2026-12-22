@@ -12,6 +12,8 @@ export default {
 		needingAttention: (count) => (count === 1 ? '1 needs attention' : `${count} need attention`),
 		linkingOnPages: (count) => (count === 1 ? 'linking on 1 page' : `linking on ${count} pages`),
 		pagesChecked: (count) => `${count} pages checked, nothing stored`,
+		rechecking: 'checking pages again…',
+		reportStale: 'some pages could not be checked again, refresh before changing more',
 
 		columnKeyword: 'Keyword',
 		columnLinksTo: 'Links to',
@@ -26,6 +28,7 @@ export default {
 		countOff: (count) => `${count} off`,
 		countNotLinked: (count) => `${count} not linked`,
 		countNone: 'none',
+		countChecking: 'checking…',
 
 		setFor: (language, who) => `Set for ${language} by ${who}.`,
 		somebody: 'somebody',
@@ -79,6 +82,8 @@ export default {
 		notAuthorised: (status) =>
 			`Not authorised (${status}). Your user group needs access to the Autolink section.`,
 		requestFailed: (status) => `The request failed (${status}).`,
+		connectionFailed: 'The server could not be reached. Check the connection, then refresh.',
+		checkFailed: 'The pages could not be checked again. Refresh to try again.',
 
 		nowLinksTo: (keyword, target) => `“${keyword}” now links to ${target}.`,
 		keywordRemoved: (keyword) => `“${keyword}” has been removed.`,
